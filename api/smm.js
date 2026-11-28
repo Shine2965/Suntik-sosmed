@@ -1,21 +1,8 @@
 /**
- * Shine Shop SMM Reseller API (satu file)
+ * Shine Shop SMM Reseller API — pure fetch (tanpa dependency npm)
+ * GET/POST /api/smm
  *
- * Base: POST atau GET  /api/smm
- * Auth : header x-api-key  ATAU  query/body key|api_key|apikey
- *
- * action:
- *   services  — daftar layanan (harga sudah +8% dari Fayupedia)
- *   add       — buat order  (service, target/link, quantity, custom_comments?)
- *   status    — cek status  (order)
- *   balance   — cek saldo user
- *   refill    — request refill (order)
- *
- * Env Vercel:
- */
-
-const { createClient } = require('@supabase/supabase-js');
-
+*/
 const SUPABASE_URL = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '').replace(/\/$/, '');
 const SERVICE_KEY =
   process.env.SUPABASE_SERVICE_ROLE_KEY ||
@@ -38,9 +25,16 @@ function cors(res) {
 }
 
 function send(res, code, body) {
-  cors(res);
-  res.statusCode = code;
-  res.end(JSON.stringify(body));
+  try {
+    cors(res);
+    res.statusCode = code;
+    res.end(JSON.stringify(body));
+  } catch (_) {
+    try {
+      res.statusCode = code;
+      res.end('{"status":false,"error":"encode failed"}');
+    } catch (__) {}
+  }
 }
 
 function readBody(req) {
@@ -76,20 +70,17 @@ function readBody(req) {
 function pickKey(req, body) {
   const h = req.headers || {};
   const q = req.query || {};
-  return (
+  return String(
     h['x-api-key'] ||
-    h['X-Api-Key'] ||
-    (h.authorization || '').replace(/^Bearer\s+/i, '').trim() ||
-    q.key ||
-    q.api_key ||
-    q.apikey ||
-    body.key ||
-    body.api_key ||
-    body.apikey ||
-    ''
-  )
-    .toString()
-    .trim();
+      h['x-api-key'] ||
+      (typeof h['X-Api-Key'] !== 'undefined' ? h['X-Api-Key'] : '') ||
+      (h.authorization || '').replace(/^Bearer\s+/i, '').trim() ||
+      q.key ||
+      q.api_key ||
+      q.apikey ||
+      (body && (body.key || body.api_key || body.apikey)) ||
+      ''
+  ).trim();
 }
 
 function markupPrice(raw) {
@@ -98,38 +89,33 @@ function markupPrice(raw) {
   return Math.ceil(n * (1 + MARKUP));
 }
 
-function sbAdmin() {
-  if (!SUPABASE_URL || !SERVICE_KEY) return null;
-  return createClient(SUPABASE_URL, SERVICE_KEY, {
-    auth: { persistSession: false, autoRefreshToken: false }
+async function sbFetch(path, options) {
+  if (!SUPABASE_URL || !SERVICE_KEY) {
+    throw new Error('SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY belum di-set');
+  }
+  const url = SUPABASE_URL + path;
+  const headers = Object.assign(
+    {
+      apikey: SERVICE_KEY,
+      Authorization: 'Bearer ' + SERVICE_KEY,
+      'Content-Type': 'application/json',
+      Prefer: 'return=representation'
+    },
+    (options && options.headers) || {}
+  );
+  const r = await fetch(url, {
+    method: (options && options.method) || 'GET',
+    headers,
+    body: options && options.body ? options.body : undefined
   });
-}
-
-async function resolveApiUser(key) {
-  const sb = sbAdmin();
-  if (!sb) return { error: 'Server misconfigured (SUPABASE_SERVICE_ROLE_KEY)' };
-  if (!key || key.length < 16) return { error: 'API key invalid' };
-
-  const { data, error } = await sb
-    .from('smm_api_keys')
-    .select('id, user_id, key, is_active, label')
-    .eq('key', key)
-    .maybeSingle();
-
-  if (error) return { error: 'DB: ' + error.message };
-  if (!data) return { error: 'API key tidak ditemukan' };
-  if (data.is_active === false) return { error: 'API key nonaktif' };
-
-  const { data: profile, error: pe } = await sb
-    .from('profiles')
-    .select('id, email, balance, role, is_banned, banned')
-    .eq('id', data.user_id)
-    .maybeSingle();
-
-  if (pe || !profile) return { error: 'User tidak ditemukan' };
-  if (profile.is_banned || profile.banned) return { error: 'Akun dibanned' };
-
-  return { keyRow: data, user: profile, sb };
+  const text = await r.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch (_) {
+    json = null;
+  }
+  return { ok: r.ok, status: r.status, json, text };
 }
 
 async function fayuPost(url, payload) {
@@ -146,8 +132,29 @@ async function fayuPost(url, payload) {
   return { ok: r.ok, status: r.status, json, text };
 }
 
+async function resolveApiUser(key) {
+  if (!key || key.length < 16) return { error: 'API key invalid' };
+  const r = await sbFetch(
+    '/rest/v1/smm_api_keys?key=eq.' + encodeURIComponent(key) + '&select=id,user_id,key,is_active,label&limit=1'
+  );
+  if (!r.ok) {
+    return { error: 'DB keys: HTTP ' + r.status + ' ' + (r.text || '').slice(0, 120) };
+  }
+  const row = Array.isArray(r.json) ? r.json[0] : null;
+  if (!row) return { error: 'API key tidak ditemukan' };
+  if (row.is_active === false) return { error: 'API key nonaktif' };
+
+  const p = await sbFetch(
+    '/rest/v1/profiles?id=eq.' + encodeURIComponent(row.user_id) + '&select=id,email,balance,role,is_banned,banned&limit=1'
+  );
+  if (!p.ok) return { error: 'DB profile: HTTP ' + p.status };
+  const profile = Array.isArray(p.json) ? p.json[0] : null;
+  if (!profile) return { error: 'User tidak ditemukan' };
+  if (profile.is_banned || profile.banned) return { error: 'Akun dibanned' };
+  return { keyRow: row, user: profile };
+}
+
 async function getServiceRate(serviceId) {
-  // Ambil rate original dari services list (cache singkat di memory process)
   if (!global.__fayuSvcCache || Date.now() - (global.__fayuSvcCacheAt || 0) > 5 * 60 * 1000) {
     const r = await fayuPost(FAYU_SERVICES, { api_id: FAYU_ID, api_key: FAYU_KEY });
     let list = [];
@@ -183,24 +190,11 @@ function mapService(s) {
 }
 
 module.exports = async function handler(req, res) {
-  cors(res);
-  if (req.method === 'OPTIONS') {
-    res.statusCode = 204;
-    return res.end();
-  }
-
   try {
-    if (!FAYU_KEY || !FAYU_ID) {
-      return send(res, 500, {
-        status: false,
-        error: 'FAYUPEDIA_API_KEY / FAYUPEDIA_API_ID belum di-set di ENV'
-      });
-    }
-    if (!SERVICE_KEY) {
-      return send(res, 500, {
-        status: false,
-        error: 'SUPABASE_SERVICE_ROLE_KEY belum di-set di ENV'
-      });
+    cors(res);
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      return res.end();
     }
 
     const body = req.method === 'POST' ? await readBody(req) : {};
@@ -209,38 +203,56 @@ module.exports = async function handler(req, res) {
       .toLowerCase()
       .trim();
 
-    // health tanpa key
     if (action === 'health' || action === 'ping') {
       return send(res, 200, {
         status: true,
         service: 'shine-smm-api',
+        has_supabase: !!(SUPABASE_URL && SERVICE_KEY),
+        has_fayu: !!(FAYU_KEY && FAYU_ID),
         actions: ['services', 'add', 'status', 'balance', 'refill']
       });
     }
 
+    if (!FAYU_KEY || !FAYU_ID) {
+      return send(res, 500, {
+        status: false,
+        error: 'ENV FAYUPEDIA_API_KEY / FAYUPEDIA_API_ID belum di-set di Vercel'
+      });
+    }
+    if (!SUPABASE_URL || !SERVICE_KEY) {
+      return send(res, 500, {
+        status: false,
+        error: 'ENV SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY belum di-set di Vercel'
+      });
+    }
+
     const apiKey = pickKey(req, body);
-    const auth = await resolveApiUser(apiKey);
+    let auth;
+    try {
+      auth = await resolveApiUser(apiKey);
+    } catch (e) {
+      return send(res, 500, { status: false, error: 'Auth DB: ' + (e.message || String(e)) });
+    }
     if (auth.error) return send(res, 401, { status: false, error: auth.error });
 
-    const { user, sb, keyRow } = auth;
+    const { user, keyRow } = auth;
 
-    // ---------- BALANCE ----------
+    // BALANCE
     if (action === 'balance') {
-      const { data: fresh } = await sb
-        .from('profiles')
-        .select('balance')
-        .eq('id', user.id)
-        .maybeSingle();
-      const bal = Number((fresh && fresh.balance) != null ? fresh.balance : user.balance) || 0;
+      const p = await sbFetch(
+        '/rest/v1/profiles?id=eq.' + encodeURIComponent(user.id) + '&select=balance,email&limit=1'
+      );
+      const row = Array.isArray(p.json) ? p.json[0] : null;
+      const bal = Number(row && row.balance != null ? row.balance : user.balance) || 0;
       return send(res, 200, {
         status: true,
         balance: bal,
         currency: 'IDR',
-        email: user.email
+        email: (row && row.email) || user.email
       });
     }
 
-    // ---------- SERVICES ----------
+    // SERVICES
     if (action === 'services') {
       const r = await fayuPost(FAYU_SERVICES, { api_id: FAYU_ID, api_key: FAYU_KEY });
       let list = [];
@@ -259,14 +271,10 @@ module.exports = async function handler(req, res) {
       global.__fayuSvcCache = list;
       global.__fayuSvcCacheAt = Date.now();
       const mapped = list.map(mapService);
-      return send(res, 200, {
-        status: true,
-        count: mapped.length,
-        data: mapped
-      });
+      return send(res, 200, { status: true, count: mapped.length, data: mapped });
     }
 
-    // ---------- ADD ORDER ----------
+    // ADD
     if (action === 'add' || action === 'order') {
       const service = body.service || q.service || body.service_id;
       const target = body.target || body.link || q.target || q.link || '';
@@ -274,29 +282,21 @@ module.exports = async function handler(req, res) {
       const comments = body.custom_comments || body.comments || body.comment || '';
 
       if (!service || !target || quantity <= 0) {
-        return send(res, 400, {
-          status: false,
-          error: 'Param wajib: service, target, quantity'
-        });
+        return send(res, 400, { status: false, error: 'Param wajib: service, target, quantity' });
       }
 
       const svc = await getServiceRate(service);
-      if (!svc) {
-        return send(res, 400, { status: false, error: 'Service ID tidak ditemukan' });
-      }
+      if (!svc) return send(res, 400, { status: false, error: 'Service ID tidak ditemukan' });
 
-      // rate Fayupedia biasanya per 1000
-      const unit = svc.rate; // original per 1000
+      const unit = svc.rate;
       const unitMarkup = svc.rate_markup;
       const costProvider = Math.ceil((unit * quantity) / 1000);
       const priceUser = Math.ceil((unitMarkup * quantity) / 1000);
 
-      // Debit saldo
-      const { data: prof } = await sb
-        .from('profiles')
-        .select('balance, email')
-        .eq('id', user.id)
-        .maybeSingle();
+      const p = await sbFetch(
+        '/rest/v1/profiles?id=eq.' + encodeURIComponent(user.id) + '&select=balance,email&limit=1'
+      );
+      const prof = Array.isArray(p.json) ? p.json[0] : null;
       const bal = Number(prof && prof.balance) || 0;
       if (bal < priceUser) {
         return send(res, 402, {
@@ -307,7 +307,6 @@ module.exports = async function handler(req, res) {
         });
       }
 
-      // Order ke Fayupedia
       const payload = {
         api_id: FAYU_ID,
         api_key: FAYU_KEY,
@@ -325,7 +324,6 @@ module.exports = async function handler(req, res) {
         (j.data && (j.data.order || j.data.order_id || j.data.id)) ||
         j.id ||
         null;
-
       const ok = !!(pr.ok && (j.status === true || j.status === 'success' || orderId));
       if (!ok) {
         return send(res, 502, {
@@ -335,62 +333,65 @@ module.exports = async function handler(req, res) {
         });
       }
 
-      // Debit setelah provider OK
       const newBal = bal - priceUser;
-      await sb.from('profiles').update({ balance: newBal }).eq('id', user.id);
+      // Patch balance (service role bypasses RLS)
+      await sbFetch('/rest/v1/profiles?id=eq.' + encodeURIComponent(user.id), {
+        method: 'PATCH',
+        body: JSON.stringify({ balance: newBal })
+      });
+
       try {
-        await sb.from('balance_mutations').insert({
-          user_id: user.id,
-          email: (prof && prof.email) || user.email,
-          amount: -priceUser,
-          type: 'purchase',
-          note: 'SMM API order #' + orderId + ' service ' + service
+        await sbFetch('/rest/v1/balance_mutations', {
+          method: 'POST',
+          body: JSON.stringify({
+            user_id: user.id,
+            email: (prof && prof.email) || user.email,
+            amount: -priceUser,
+            type: 'purchase',
+            note: 'SMM API order #' + orderId + ' service ' + service
+          })
         });
       } catch (_) {}
 
-      // Simpan orders_detail
       const trx = 'SMM-' + Date.now() + '-' + String(orderId);
       try {
-        await sb.from('orders_detail').insert({
-          user_id: user.id,
-          email: (prof && prof.email) || user.email,
-          trx_id: trx,
-          order_id: String(orderId),
-          provider_order_id: String(orderId),
-          service_id: String(service),
-          service_name: (svc.raw && (svc.raw.name || svc.raw.service_name)) || '',
-          target: String(target),
-          quantity: quantity,
-          total_payment: priceUser,
-          provider_cost: costProvider,
-          provider_charge: costProvider,
-          charge: costProvider,
-          order_status: 'pending',
-          status: 'pending',
-          sosmed_type: 'sosmed-2',
-          meta: {
-            source: 'smm_api',
-            api_key_id: keyRow.id,
-            rate_original: unit,
-            rate_markup: unitMarkup,
-            markup_pct: MARKUP * 100
-          }
+        await sbFetch('/rest/v1/orders_detail', {
+          method: 'POST',
+          body: JSON.stringify({
+            user_id: user.id,
+            email: (prof && prof.email) || user.email,
+            trx_id: trx,
+            order_id: String(orderId),
+            provider_order_id: String(orderId),
+            service_id: String(service),
+            service_name: (svc.raw && (svc.raw.name || svc.raw.service_name)) || '',
+            target: String(target),
+            quantity: quantity,
+            total_payment: priceUser,
+            provider_cost: costProvider,
+            provider_charge: costProvider,
+            charge: costProvider,
+            order_status: 'pending',
+            status: 'pending',
+            sosmed_type: 'sosmed-2'
+          })
         });
-      } catch (e) {
-        console.warn('orders_detail insert', e.message || e);
-      }
+      } catch (_) {}
 
       try {
-        await sb.from('smm_api_orders').insert({
-          user_id: user.id,
-          api_key_id: keyRow.id,
-          provider_order_id: String(orderId),
-          service_id: String(service),
-          target: String(target),
-          quantity,
-          charge: priceUser,
-          provider_cost: costProvider,
-          status: 'pending'
+        await sbFetch('/rest/v1/smm_api_orders', {
+          method: 'POST',
+          body: JSON.stringify({
+            user_id: user.id,
+            api_key_id: keyRow.id,
+            provider_order_id: String(orderId),
+            service_id: String(service),
+            target: String(target),
+            quantity: quantity,
+            charge: priceUser,
+            provider_cost: costProvider,
+            status: 'pending'
+          })
         });
       } catch (_) {}
 
@@ -404,12 +405,10 @@ module.exports = async function handler(req, res) {
       });
     }
 
-    // ---------- STATUS ----------
+    // STATUS
     if (action === 'status') {
       const orderId = body.order || body.order_id || q.order || q.order_id || body.id || q.id;
-      if (!orderId) {
-        return send(res, 400, { status: false, error: 'Param wajib: order' });
-      }
+      if (!orderId) return send(res, 400, { status: false, error: 'Param wajib: order' });
 
       const r = await fayuPost(FAYU_STATUS, {
         api_id: FAYU_ID,
@@ -418,23 +417,27 @@ module.exports = async function handler(req, res) {
       });
       const j = r.json || {};
       const d = j.data || j;
-
-      // sync ke DB
       const charge = parseFloat(d.charge) || 0;
+
       try {
-        await sb
-          .from('orders_detail')
-          .update({
-            order_status: String(d.status || '').toLowerCase() || undefined,
-            status: String(d.status || '').toLowerCase() || undefined,
-            start_count: parseInt(d.start_count, 10) || undefined,
-            remains: parseInt(d.remains, 10) || undefined,
-            charge: charge || undefined,
-            provider_charge: charge || undefined,
-            provider_cost: charge || undefined,
-            last_checked_at: new Date().toISOString()
-          })
-          .eq('order_id', String(orderId));
+        const patch = {
+          last_checked_at: new Date().toISOString()
+        };
+        if (d.status) {
+          patch.order_status = String(d.status).toLowerCase();
+          patch.status = String(d.status).toLowerCase();
+        }
+        if (d.start_count != null) patch.start_count = parseInt(d.start_count, 10) || 0;
+        if (d.remains != null) patch.remains = parseInt(d.remains, 10) || 0;
+        if (charge) {
+          patch.charge = charge;
+          patch.provider_charge = charge;
+          patch.provider_cost = charge;
+        }
+        await sbFetch('/rest/v1/orders_detail?order_id=eq.' + encodeURIComponent(String(orderId)), {
+          method: 'PATCH',
+          body: JSON.stringify(patch)
+        });
       } catch (_) {}
 
       return send(res, 200, {
@@ -450,12 +453,10 @@ module.exports = async function handler(req, res) {
       });
     }
 
-    // ---------- REFILL ----------
+    // REFILL
     if (action === 'refill') {
       const orderId = body.order || body.order_id || q.order || q.order_id || body.id;
-      if (!orderId) {
-        return send(res, 400, { status: false, error: 'Param wajib: order' });
-      }
+      if (!orderId) return send(res, 400, { status: false, error: 'Param wajib: order' });
 
       const r = await fayuPost(FAYU_REFILL, {
         api_id: FAYU_ID,
@@ -464,7 +465,6 @@ module.exports = async function handler(req, res) {
       });
       const j = r.json || {};
       const ok = !!(r.ok && (j.status === true || j.status === 'success' || j.refill));
-
       return send(res, ok ? 200 : 502, {
         status: ok,
         order: orderId,
@@ -477,10 +477,13 @@ module.exports = async function handler(req, res) {
     return send(res, 400, {
       status: false,
       error: 'Action tidak dikenal: ' + action,
-      allowed: ['services', 'add', 'status', 'balance', 'refill']
+      allowed: ['services', 'add', 'status', 'balance', 'refill', 'health']
     });
   } catch (e) {
-    console.error('smm api', e);
-    return send(res, 500, { status: false, error: e.message || String(e) });
+    console.error('smm api fatal', e);
+    return send(res, 500, {
+      status: false,
+      error: e && e.message ? e.message : String(e)
+    });
   }
 };
