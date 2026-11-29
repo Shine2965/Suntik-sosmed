@@ -200,6 +200,7 @@ body{background:radial-gradient(1200px 500px at 50% -10%,rgba(124,58,237,.25),tr
     <div class="pool-legend">
       <span><i style="background:#26a69a"></i>Pool naik</span>
       <span><i style="background:#ef5350"></i>Pool turun</span>
+      <span><i style="background:#fbbf24"></i>Terbayar</span>
     </div>
     <div class="hint" id="poolSummary">Memuat data pool…</div>
   </div>
@@ -494,11 +495,25 @@ function renderState() {
 }
 
 // ---------- pool investor (candlestick) ----------
+function normPoolRow(r) {
+  return {
+    day: String(r.day || r.date || r.tanggal || '').slice(0, 10),
+    pool: Number(r.pool ?? r.pool_amount ?? r.amount ?? 0) || 0,
+    paid: Number(r.paid ?? r.paid_amount ?? r.distributed ?? 0) || 0,
+    status: r.status || ''
+  };
+}
+
 async function loadPoolHistory() {
   try {
     const { data, error } = await sb.rpc('invest_pool_history', { p_days: 30 });
     if (error) throw error;
-    poolRows = Array.isArray(data) ? data : [];
+    let rows = data;
+    if (rows && !Array.isArray(rows)) rows = rows.data || rows.rows || rows.history || [];
+    poolRows = (Array.isArray(rows) ? rows : [])
+      .map(normPoolRow)
+      .filter(r => r.day)
+      .sort((a, b) => b.day.localeCompare(a.day)); // terbaru dulu
     renderPoolSummary();
     drawPoolChart();
   } catch (e) {
@@ -513,15 +528,15 @@ function setPoolRange(d, el) {
   drawPoolChart();
 }
 
-// Ambil baris sesuai rentang hari, urut dari lama ke baru
+// Ambil N hari terbaru, urut dari lama ke baru
 function visiblePoolRows() {
   return poolRows.slice(0, poolDays).slice().reverse();
 }
 
 function renderPoolSummary() {
   const rows = visiblePoolRows();
-  const totalPool = rows.reduce((a, r) => a + (Number(r.pool) || 0), 0);
-  const totalPaid = rows.reduce((a, r) => a + (Number(r.paid) || 0), 0);
+  const totalPool = rows.reduce((a, r) => a + r.pool, 0);
+  const totalPaid = rows.reduce((a, r) => a + r.paid, 0);
   $('poolPill').textContent = rows.length ? rp(totalPool) : '—';
   $('poolPill').className = 'pill ' + (totalPool > 0 ? 'on' : 'off');
   $('poolSummary').innerHTML = rows.length
@@ -531,90 +546,94 @@ function renderPoolSummary() {
 
 function drawPoolChart() {
   const c = $('poolChart');
-  if (!c || !c.clientWidth) return;
+  if (!c) return;
+  const w = c.clientWidth, h = c.clientHeight;
+  if (!w || !h) return; // belum punya ukuran (misal tersembunyi)
+
   const dpr = window.devicePixelRatio || 1;
-  const w = c.clientWidth, h = c.clientHeight || 200;
-  const padL = 8, padR = 56, padT = 10, padB = 22;
-  const plotW = w - padL - padR;
-  const plotH = h - padT - padB;
-  c.width = w * dpr; c.height = h * dpr;
+  c.width = w * dpr;
+  c.height = h * dpr;
   const ctx = c.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
 
   const rows = visiblePoolRows();
   if (!rows.length) {
-    ctx.fillStyle = '#787b86';
+    ctx.fillStyle = '#94a3b8';
     ctx.font = '12px Quicksand, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('Belum ada data', w / 2, h / 2);
+    ctx.fillText('Belum ada data pool', w / 2, h / 2);
     c._bars = [];
     return;
   }
 
-  // bentuk candle dari pool harian
+  const padL = 6, padR = 56, padT = 12, padB = 22;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+
+  // Candle: open = close hari sebelumnya, close = pool hari itu
   let prevClose = null;
   const candles = rows.map(r => {
-    const close = Number(r.pool) || 0;
+    const close = r.pool;
     const open = prevClose != null ? prevClose : close;
-    const paid = Number(r.paid) || 0;
-    const high = Math.max(open, close, paid);
-    const low = Math.min(open, close, paid);
     prevClose = close;
-    return { day: r.day, open, high, low, close, paid, status: r.status };
+    return { day: r.day, open, close, paid: r.paid, status: r.status };
   });
 
-  // skala harga
-  const hi = Math.max(...candles.map(k => k.high));
-  const lo = Math.min(...candles.map(k => k.low));
-  const margin = (hi - lo) * 0.1 || hi * 0.1 || 1;
-  const top = hi + margin;
-  const bot = Math.max(0, lo - margin);
-  const range = (top - bot) || 1;
-  const yOf = v => padT + (1 - (v - bot) / range) * plotH;
+  // Skala harga (selalu mulai dari 0 agar bentuk tidak menipu)
+  const vals = candles.flatMap(k => [k.open, k.close, k.paid, 0]);
+  const hi0 = Math.max(...vals);
+  const lo0 = Math.min(...vals);
+  const hi = hi0 === lo0 ? lo0 + 1 : hi0;
+  const pad = (hi - lo0) * 0.12;
+  const top = hi + pad;
+  const bot = Math.max(0, lo0 - pad);
+  const span = top - bot || 1;
+  const yOf = v => padT + (1 - (v - bot) / span) * plotH;
 
-  // grid & label harga di kanan
+  // Grid & label harga
   ctx.strokeStyle = 'rgba(255,255,255,0.06)';
   ctx.fillStyle = '#787b86';
   ctx.font = '10px Quicksand, sans-serif';
   ctx.textAlign = 'left';
   ctx.lineWidth = 1;
   for (let g = 0; g <= 4; g++) {
-    const val = bot + (range / 4) * g;
+    const val = bot + (span / 4) * g;
     const y = yOf(val);
     ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
     ctx.fillText(shortRp(val), w - padR + 6, y + 3);
   }
 
-  // candle
+  // Candle + tanda "terbayar"
   const groupW = plotW / candles.length;
-  const bodyW = Math.max(3, Math.min(14, groupW * 0.6));
-  const UP = '#26a69a', DN = '#ef5350';
+  const bodyW = Math.max(4, Math.min(16, groupW * 0.6));
+  const UP = '#26a69a', DN = '#ef5350', NEU = '#94a3b8', PAID = '#fbbf24';
   const bars = [];
 
   candles.forEach((k, i) => {
     const cx = padL + groupW * i + groupW / 2;
-    const isUp = k.close >= k.open;
-    const col = isUp ? UP : DN;
+    const col = k.close > k.open ? UP : (k.close < k.open ? DN : NEU);
 
-    // sumbu
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(cx, yOf(k.high));
-    ctx.lineTo(cx, yOf(k.low));
-    ctx.stroke();
-
-    // badan
     const yTop = yOf(Math.max(k.open, k.close));
     const yBot = yOf(Math.min(k.open, k.close));
     ctx.fillStyle = col;
-    ctx.fillRect(cx - bodyW / 2, yTop, bodyW, Math.max(1, yBot - yTop));
+    ctx.fillRect(cx - bodyW / 2, yTop, bodyW, Math.max(2, yBot - yTop));
+
+    if (k.paid > 0) {
+      const yp = yOf(k.paid);
+      ctx.strokeStyle = PAID;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx - bodyW / 2 - 3, yp);
+      ctx.lineTo(cx + bodyW / 2 + 3, yp);
+      ctx.stroke();
+      ctx.lineWidth = 1;
+    }
 
     bars.push({ x: cx, day: k.day, pool: k.close, paid: k.paid, status: k.status });
   });
 
-  // label harga terakhir di sumbu kanan
+  // Label harga terakhir
   const last = candles[candles.length - 1];
   const yLast = yOf(last.close);
   const lastCol = last.close >= last.open ? UP : DN;
@@ -624,7 +643,7 @@ function drawPoolChart() {
   ctx.font = 'bold 10px Quicksand, sans-serif';
   ctx.fillText(shortRp(last.close), w - padR + 6, yLast + 3);
 
-  // label tanggal (dibatasi agar tidak tumpang tindih)
+  // Label tanggal
   ctx.fillStyle = '#787b86';
   ctx.font = '9.5px Quicksand, sans-serif';
   ctx.textAlign = 'center';
@@ -646,10 +665,10 @@ function drawPoolChart() {
       (c._bars || []).forEach(b => { const d = Math.abs(b.x - x); if (d < bd) { bd = d; best = b; } });
       if (!best) { tip.style.display = 'none'; return; }
       tip.style.display = 'block';
-      tip.innerHTML = '<b>' + esc(best.day) + '</b><br>Pool: ' + rp(best.pool) + '<br>Terbayar: ' + rp(best.paid) +
+      tip.innerHTML = '<b>' + esc(best.day) + '</b><br>Pool: ' + rp(best.pool) +
+        '<br>Terbayar: ' + rp(best.paid) +
         (best.status ? '<br><span style="color:#94a3b8">' + esc(best.status) + '</span>' : '');
-      const left = Math.min(Math.max(4, best.x - 60), rect.width - 130);
-      tip.style.left = left + 'px';
+      tip.style.left = Math.min(Math.max(4, best.x - 60), rect.width - 130) + 'px';
     };
     c.addEventListener('mousemove', e => show(e.clientX));
     c.addEventListener('touchmove', e => show(e.touches[0].clientX), { passive: true });
