@@ -1,16 +1,33 @@
 /**
- * Shine Shop SMM Reseller API — pure fetch (tanpa dependency npm)
+ * Shine Shop SMM Reseller API — pure fetch
  * GET/POST /api/smm
  *
-*/
-const SUPABASE_URL = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '').replace(/\/$/, '');
+ */
+
+function env(name, fallback) {
+  const v = process.env[name];
+  if (v == null || String(v).trim() === '') return fallback || '';
+  return String(v).trim().replace(/^["']|["']$/g, '');
+}
+
+function normalizeSupabaseUrl(raw) {
+  let u = (raw || '').trim().replace(/\/+$/, '');
+  // buang suffix yang sering salah di-paste
+  u = u.replace(/\/rest\/v1$/i, '');
+  u = u.replace(/\/auth\/v1$/i, '');
+  return u;
+}
+
+const SUPABASE_URL = normalizeSupabaseUrl(
+  env('SUPABASE_URL') || env('NEXT_PUBLIC_SUPABASE_URL')
+);
 const SERVICE_KEY =
-  process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  process.env.SUPABASE_SERVICE_KEY ||
+  env('SUPABASE_SERVICE_ROLE_KEY') ||
+  env('SUPABASE_SERVICE_KEY') ||
   '';
-const FAYU_KEY = (process.env.FAYUPEDIA_API_KEY || '').trim();
-const FAYU_ID = parseInt(process.env.FAYUPEDIA_API_ID || '0', 10) || 0;
-const MARKUP = Math.max(0, parseFloat(process.env.SMM_MARKUP_PCT || '8') || 8) / 100;
+const FAYU_KEY = env('FAYUPEDIA_API_KEY');
+const FAYU_ID = parseInt(env('FAYUPEDIA_API_ID') || '0', 10) || 0;
+const MARKUP = Math.max(0, parseFloat(env('SMM_MARKUP_PCT') || '8') || 8) / 100;
 
 const FAYU_SERVICES = 'https://fayupedia.id/api/services';
 const FAYU_ORDER = 'https://fayupedia.id/api/order';
@@ -70,11 +87,11 @@ function readBody(req) {
 function pickKey(req, body) {
   const h = req.headers || {};
   const q = req.query || {};
+  const auth = h.authorization || h.Authorization || '';
   return String(
     h['x-api-key'] ||
-      h['x-api-key'] ||
-      (typeof h['X-Api-Key'] !== 'undefined' ? h['X-Api-Key'] : '') ||
-      (h.authorization || '').replace(/^Bearer\s+/i, '').trim() ||
+      h['X-Api-Key'] ||
+      (auth ? auth.replace(/^Bearer\s+/i, '').trim() : '') ||
       q.key ||
       q.api_key ||
       q.apikey ||
@@ -89,24 +106,41 @@ function markupPrice(raw) {
   return Math.ceil(n * (1 + MARKUP));
 }
 
-async function sbFetch(path, options) {
-  if (!SUPABASE_URL || !SERVICE_KEY) {
-    throw new Error('SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY belum di-set');
+/** PostgREST filter value (quote jika perlu) */
+function eqFilter(value) {
+  const s = String(value);
+  // aman untuk sk_live_hex
+  if (/^[a-zA-Z0-9_.:-]+$/.test(s)) return 'eq.' + s;
+  return 'eq.' + '"' + s.replace(/"/g, '\\"') + '"';
+}
+
+async function sbFetch(pathname, options) {
+  if (!SUPABASE_URL) throw new Error('SUPABASE_URL kosong');
+  if (!SERVICE_KEY) throw new Error('SUPABASE_SERVICE_ROLE_KEY kosong');
+
+  // pathname harus mulai /rest/v1/...
+  let path = pathname.startsWith('/') ? pathname : '/' + pathname;
+  if (!path.startsWith('/rest/v1')) {
+    path = '/rest/v1' + (path.startsWith('/') ? path : '/' + path);
   }
+
   const url = SUPABASE_URL + path;
-  const headers = Object.assign(
-    {
-      apikey: SERVICE_KEY,
-      Authorization: 'Bearer ' + SERVICE_KEY,
-      'Content-Type': 'application/json',
-      Prefer: 'return=representation'
-    },
-    (options && options.headers) || {}
-  );
+  const method = (options && options.method) || 'GET';
+  const headers = {
+    apikey: SERVICE_KEY,
+    Authorization: 'Bearer ' + SERVICE_KEY,
+    Accept: 'application/json',
+    'Content-Type': 'application/json'
+  };
+  if (options && options.headers) Object.assign(headers, options.headers);
+  if (method === 'POST' || method === 'PATCH') {
+    headers.Prefer = (options && options.prefer) || 'return=representation';
+  }
+
   const r = await fetch(url, {
-    method: (options && options.method) || 'GET',
+    method,
     headers,
-    body: options && options.body ? options.body : undefined
+    body: options && options.body != null ? options.body : undefined
   });
   const text = await r.text();
   let json = null;
@@ -115,7 +149,7 @@ async function sbFetch(path, options) {
   } catch (_) {
     json = null;
   }
-  return { ok: r.ok, status: r.status, json, text };
+  return { ok: r.ok, status: r.status, json, text, url };
 }
 
 async function fayuPost(url, payload) {
@@ -134,20 +168,41 @@ async function fayuPost(url, payload) {
 
 async function resolveApiUser(key) {
   if (!key || key.length < 16) return { error: 'API key invalid' };
-  const r = await sbFetch(
-    '/rest/v1/smm_api_keys?key=eq.' + encodeURIComponent(key) + '&select=id,user_id,key,is_active,label&limit=1'
+
+  // Jangan encode "eq." — PostgREST butuh literal eq.value di query string
+  const r2 = await sbFetch(
+    '/rest/v1/smm_api_keys?select=id,user_id,key,is_active,label&key=' +
+      eqFilter(key) +
+      '&limit=1'
   );
-  if (!r.ok) {
-    return { error: 'DB keys: HTTP ' + r.status + ' ' + (r.text || '').slice(0, 120) };
+
+  if (!r2.ok) {
+    const msg = (r2.json && r2.json.message) || r2.text || '';
+    return {
+      error:
+        'DB keys HTTP ' +
+        r2.status +
+        ': ' +
+        msg +
+        (r2.status === 404
+          ? ' — cek SUPABASE_URL (https://PROJECT.supabase.co tanpa /rest/v1) & tabel smm_api_keys + SQL smm-api-keys.sql'
+          : '')
+    };
   }
-  const row = Array.isArray(r.json) ? r.json[0] : null;
+  const row = Array.isArray(r2.json) ? r2.json[0] : null;
   if (!row) return { error: 'API key tidak ditemukan' };
   if (row.is_active === false) return { error: 'API key nonaktif' };
 
   const p = await sbFetch(
-    '/rest/v1/profiles?id=eq.' + encodeURIComponent(row.user_id) + '&select=id,email,balance,role,is_banned,banned&limit=1'
+    '/rest/v1/profiles?select=id,email,balance,role,is_banned,banned&id=eq.' +
+      encodeURIComponent(row.user_id) +
+      '&limit=1'
   );
-  if (!p.ok) return { error: 'DB profile: HTTP ' + p.status };
+  if (!p.ok) {
+    return {
+      error: 'DB profile HTTP ' + p.status + ': ' + ((p.json && p.json.message) || p.text || '')
+    };
+  }
   const profile = Array.isArray(p.json) ? p.json[0] : null;
   if (!profile) return { error: 'User tidak ditemukan' };
   if (profile.is_banned || profile.banned) return { error: 'Akun dibanned' };
@@ -204,11 +259,26 @@ module.exports = async function handler(req, res) {
       .trim();
 
     if (action === 'health' || action === 'ping') {
+      // test rest path ringan
+      let rest_ok = false;
+      let rest_err = null;
+      if (SUPABASE_URL && SERVICE_KEY) {
+        try {
+          const t = await sbFetch('/rest/v1/smm_api_keys?select=id&limit=1');
+          rest_ok = t.ok || t.status === 200 || t.status === 206;
+          if (!t.ok) rest_err = (t.json && t.json.message) || t.text || String(t.status);
+        } catch (e) {
+          rest_err = e.message || String(e);
+        }
+      }
       return send(res, 200, {
         status: true,
         service: 'shine-smm-api',
+        supabase_url_host: SUPABASE_URL ? SUPABASE_URL.replace(/^https?:\/\//, '').split('/')[0] : null,
         has_supabase: !!(SUPABASE_URL && SERVICE_KEY),
         has_fayu: !!(FAYU_KEY && FAYU_ID),
+        rest_ok,
+        rest_err,
         actions: ['services', 'add', 'status', 'balance', 'refill']
       });
     }
@@ -237,10 +307,9 @@ module.exports = async function handler(req, res) {
 
     const { user, keyRow } = auth;
 
-    // BALANCE
     if (action === 'balance') {
       const p = await sbFetch(
-        '/rest/v1/profiles?id=eq.' + encodeURIComponent(user.id) + '&select=balance,email&limit=1'
+        '/rest/v1/profiles?select=balance,email&id=eq.' + encodeURIComponent(user.id) + '&limit=1'
       );
       const row = Array.isArray(p.json) ? p.json[0] : null;
       const bal = Number(row && row.balance != null ? row.balance : user.balance) || 0;
@@ -252,7 +321,6 @@ module.exports = async function handler(req, res) {
       });
     }
 
-    // SERVICES
     if (action === 'services') {
       const r = await fayuPost(FAYU_SERVICES, { api_id: FAYU_ID, api_key: FAYU_KEY });
       let list = [];
@@ -270,11 +338,9 @@ module.exports = async function handler(req, res) {
       }
       global.__fayuSvcCache = list;
       global.__fayuSvcCacheAt = Date.now();
-      const mapped = list.map(mapService);
-      return send(res, 200, { status: true, count: mapped.length, data: mapped });
+      return send(res, 200, { status: true, count: list.length, data: list.map(mapService) });
     }
 
-    // ADD
     if (action === 'add' || action === 'order') {
       const service = body.service || q.service || body.service_id;
       const target = body.target || body.link || q.target || q.link || '';
@@ -294,7 +360,7 @@ module.exports = async function handler(req, res) {
       const priceUser = Math.ceil((unitMarkup * quantity) / 1000);
 
       const p = await sbFetch(
-        '/rest/v1/profiles?id=eq.' + encodeURIComponent(user.id) + '&select=balance,email&limit=1'
+        '/rest/v1/profiles?select=balance,email&id=eq.' + encodeURIComponent(user.id) + '&limit=1'
       );
       const prof = Array.isArray(p.json) ? p.json[0] : null;
       const bal = Number(prof && prof.balance) || 0;
@@ -334,7 +400,6 @@ module.exports = async function handler(req, res) {
       }
 
       const newBal = bal - priceUser;
-      // Patch balance (service role bypasses RLS)
       await sbFetch('/rest/v1/profiles?id=eq.' + encodeURIComponent(user.id), {
         method: 'PATCH',
         body: JSON.stringify({ balance: newBal })
@@ -405,7 +470,6 @@ module.exports = async function handler(req, res) {
       });
     }
 
-    // STATUS
     if (action === 'status') {
       const orderId = body.order || body.order_id || q.order || q.order_id || body.id || q.id;
       if (!orderId) return send(res, 400, { status: false, error: 'Param wajib: order' });
@@ -420,9 +484,7 @@ module.exports = async function handler(req, res) {
       const charge = parseFloat(d.charge) || 0;
 
       try {
-        const patch = {
-          last_checked_at: new Date().toISOString()
-        };
+        const patch = { last_checked_at: new Date().toISOString() };
         if (d.status) {
           patch.order_status = String(d.status).toLowerCase();
           patch.status = String(d.status).toLowerCase();
@@ -434,10 +496,10 @@ module.exports = async function handler(req, res) {
           patch.provider_charge = charge;
           patch.provider_cost = charge;
         }
-        await sbFetch('/rest/v1/orders_detail?order_id=eq.' + encodeURIComponent(String(orderId)), {
-          method: 'PATCH',
-          body: JSON.stringify(patch)
-        });
+        await sbFetch(
+          '/rest/v1/orders_detail?order_id=eq.' + encodeURIComponent(String(orderId)),
+          { method: 'PATCH', body: JSON.stringify(patch) }
+        );
       } catch (_) {}
 
       return send(res, 200, {
@@ -453,7 +515,6 @@ module.exports = async function handler(req, res) {
       });
     }
 
-    // REFILL
     if (action === 'refill') {
       const orderId = body.order || body.order_id || q.order || q.order_id || body.id;
       if (!orderId) return send(res, 400, { status: false, error: 'Param wajib: order' });
