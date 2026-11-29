@@ -194,7 +194,7 @@ async function resolveApiUser(key) {
   if (row.is_active === false) return { error: 'API key nonaktif' };
 
   const p = await sbFetch(
-    '/rest/v1/profiles?select=id,email,balance,role,is_banned,banned&id=eq.' +
+    '/rest/v1/profiles?select=id,email,balance,role&id=eq.' +
       encodeURIComponent(row.user_id) +
       '&limit=1'
   );
@@ -205,7 +205,10 @@ async function resolveApiUser(key) {
   }
   const profile = Array.isArray(p.json) ? p.json[0] : null;
   if (!profile) return { error: 'User tidak ditemukan' };
-  if (profile.is_banned || profile.banned) return { error: 'Akun dibanned' };
+  // kolom ban opsional — cek jika ada
+  if (profile.is_banned || profile.banned || profile.ban_status === 'banned') {
+    return { error: 'Akun dibanned' };
+  }
   return { keyRow: row, user: profile };
 }
 
