@@ -300,8 +300,8 @@ body{background:radial-gradient(1200px 500px at 50% -10%,rgba(124,58,237,.25),tr
     <div class="row" style="margin-top:10px">
       <button class="btn btn-ghost" style="flex:1" id="btnTogglePrimary" onclick="guard(this, togglePrimaryOpen)">Buka / tutup primary</button>
     </div>
-    <div class="preview" id="autoProfitBox">Memuat bagi hasil otomatis…</div>
-    <div class="hint">Bagi hasil berjalan <b>otomatis setiap hari pukul 00:30 WIB</b> untuk keuntungan toko hari sebelumnya: <span id="hPctInv">30</span>% dibagi ke pemegang lembar sesuai proporsi. Tidak perlu input manual.</div>
+    <div class="preview" id="autoProfitBox">Menyiapkan status bagi hasil…</div>
+    <div class="hint">Bagi hasil <b>LIVE</b> saat pool naik (dicek otomatis ~tiap 5 menit / saat buka halaman) untuk keuntungan toko hari sebelumnya: <span id="hPctInv">30</span>% dibagi ke pemegang lembar sesuai proporsi. Tidak perlu input manual.</div>
   </div>
 </div>
 
@@ -402,6 +402,7 @@ async function init() {
   } catch (_) {}
 
   await refreshAll();
+  try { await loadAutoProfit(); } catch (_) {}
   if (isOwner) loadOwnerForm(false);
   refreshTimer = setInterval(() => { if (!document.hidden) refreshAll(); }, REFRESH_MS);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshAll(); });
@@ -422,10 +423,20 @@ async function waitForSession() {
 }
 
 async function refreshAll() {
+  // payout live jangan block UI (timeout + fire-and-forget)
+  try {
+    Promise.race([
+      sb.rpc('invest_payout_live_delta'),
+      new Promise((resolve) => setTimeout(resolve, 5000))
+    ]).then(function () {
+      try { loadPortfolio(); } catch (_) {}
+      try { loadAutoProfit(); } catch (_) {}
+    }).catch(function () {});
+  } catch (_) {}
   await Promise.all([
     loadState(), loadPortfolio(), loadOrders(), loadMyOrders(),
     loadPoolHistory(),
-    isOwner ? loadAutoProfit() : Promise.resolve()
+    loadAutoProfit()
   ]);
 }
 
@@ -733,7 +744,7 @@ function drawPoolChart() {
 // Auto-refresh pool LIVE tiap 60 detik
 if (!window.__poolLiveTimer) {
   window.__poolLiveTimer = setInterval(function () {
-    try { if (typeof loadPoolHistory === 'function') loadPoolHistory(); } catch (_) {}
+    try { if (window.sb) sb.rpc('invest_payout_live_delta').then(function(){ if (typeof loadPoolHistory === 'function') loadPoolHistory(); if (typeof loadPortfolio === 'function') loadPortfolio(); }); else if (typeof loadPoolHistory === 'function') loadPoolHistory(); } catch (_) {}
   }, 60000);
 }
 
@@ -1056,39 +1067,65 @@ async function togglePrimaryOpen() {
 }
 
 async function loadAutoProfit() {
-  const box = $('autoProfitBox');
+  const box = document.getElementById('autoProfitBox');
   if (!box) return;
+  // pastikan tidak stuck
+  const safety = setTimeout(function () {
+    if (box && /Memuat bagi hasil/i.test(box.textContent || '')) {
+      box.innerHTML = 'Belum ada data bagi hasil / RPC timeout.<br><span style="color:#94a3b8">Jalankan SQL invest-live-payout.sql + invest-auto-status-fix.sql</span>';
+    }
+  }, 6000);
   try {
     let data = null;
     try {
       const r = await Promise.race([
         sb.rpc('invest_auto_status'),
-        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000))
+        new Promise(function (_, rej) { setTimeout(function () { rej(new Error('timeout')); }, 5000); })
       ]);
-      if (r.error) throw r.error;
-      data = r.data;
+      if (r && r.error) throw r.error;
+      data = r && r.data;
     } catch (e1) {
-      data = { day: null, status: 'none', live_pool: 0, live_profit: 0 };
+      try {
+        const q = await sb.from('invest_auto_runs').select('period_date,status,store_profit,pool,paid,message').order('period_date', { ascending: false }).limit(1).maybeSingle();
+        if (q.data) {
+          data = {
+            day: q.data.period_date,
+            status: q.data.status,
+            store_profit: q.data.store_profit,
+            pool: q.data.pool,
+            paid: q.data.paid,
+            message: q.data.message,
+            live_pool: 0,
+            live_profit: 0
+          };
+        }
+      } catch (_) {}
     }
+
     const live = Number(data && data.live_pool) || 0;
     const liveP = Number(data && data.live_profit) || 0;
     if (!data || !data.day) {
       box.innerHTML =
-        'Belum ada distribusi malam otomatis.<br>' +
-        '<b class="up">Pool LIVE hari ini: ' + rp(live) + '</b> (dari profit toko ' + rp(liveP) + ')<br>' +
-        '<span style="color:#94a3b8">Grafik pool update realtime; pembagian saldo ke investor tetap jam 00:00 WIB.</span>';
+        'Belum ada distribusi tercatat.<br>' +
+        (live || liveP
+          ? '<b style="color:#4ade80">Pool LIVE: ' + (typeof rp === 'function' ? rp(live) : live) + '</b> (profit ' + (typeof rp === 'function' ? rp(liveP) : liveP) + ')<br>'
+          : '') +
+        '<span style="color:#94a3b8">Bagi hasil LIVE jalan saat pool naik (cron 5 menit / buka halaman).</span>';
       return;
     }
     const st = data.status === 'done' ? '✅ Dibagikan'
-      : (data.status === 'skipped' ? '⏸ Dilewati (≤0)' : String(data.status || '—'));
+      : (data.status === 'live' ? '⚡ LIVE' : (data.status === 'skipped' ? '⏸ Dilewati' : String(data.status || '—')));
     box.innerHTML =
-      'Terakhir distribusi: <b>' + esc(String(data.day)) + '</b> · ' + st + '<br>' +
-      'Pool tercatat: <b>' + rp(data.pool) + '</b> · Terbayar: <b>' + rp(data.paid) + '</b><br>' +
-      '<b class="up">Pool LIVE hari ini: ' + rp(live) + '</b> (profit toko ' + rp(liveP) + ')';
+      'Terakhir: <b>' + String(data.day) + '</b> · ' + st + '<br>' +
+      'Pool: <b>' + (typeof rp === 'function' ? rp(data.pool) : data.pool) + '</b> · Terbayar: <b>' + (typeof rp === 'function' ? rp(data.paid) : data.paid) + '</b>' +
+      (live ? '<br><b style="color:#4ade80">Pool LIVE hari ini: ' + (typeof rp === 'function' ? rp(live) : live) + '</b>' : '');
   } catch (e) {
-    box.innerHTML = 'Status: ' + esc(e.message || String(e));
+    box.innerHTML = 'Status bagi hasil: ' + (e && e.message ? e.message : String(e));
+  } finally {
+    clearTimeout(safety);
   }
 }
+
 
 // ---------- mulai ----------
 window.guard = guard;
