@@ -48,7 +48,7 @@ input:focus{border-color:#a78bfa}
 .chart-box{position:relative;height:180px;margin-top:4px}
 .chart-box canvas{width:100%;height:100%;display:block}
 .chart-tip{position:absolute;top:4px;left:4px;font-size:11px;background:rgba(0,0,0,.6);border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:4px 8px;pointer-events:none;display:none}
-.pool-box{position:relative;height:230px;margin-top:4px;border-radius:14px;background:#0f0f12;overflow:hidden}
+.pool-box{position:relative;height:230px;margin-top:4px;border-radius:14px;background:#0f0f12;overflow:hidden;min-width:0}
 .pool-box canvas{width:100%;height:100%;display:block}
 .pool-ohlc{position:absolute;top:6px;left:8px;font-size:11px;color:#d1d4dc;pointer-events:none;display:none;background:rgba(0,0,0,.6);border-radius:8px;padding:3px 7px;line-height:1.5}
 .pool-ohlc b{color:#fff}
@@ -151,14 +151,14 @@ body.is-owner .admin-only{display:block}
   </div>
 
   <!-- GRAFIK POOL INVESTOR (CANDLESTICK) -->
-  <div class="card">
+  <div class="card" id="poolCard">
     <h3>💰 Pool Investor <span class="pill off" id="poolPill">—</span></h3>
     <div style="display:flex;gap:6px;margin-bottom:6px">
       <div class="tab on" data-pmode="hour" onclick="setPoolMode('hour',this)">Per jam</div>
       <div class="tab" data-pmode="day" onclick="setPoolMode('day',this)">Harian</div>
     </div>
     <div id="poolRangeTabs" style="display:flex;gap:6px;margin-bottom:8px"></div>
-    <div class="pool-box">
+    <div class="pool-box" id="poolBox">
       <canvas id="poolChart"></canvas>
       <div class="pool-ohlc" id="poolOhlc"></div>
     </div>
@@ -300,6 +300,7 @@ const SUPABASE_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFz
 const STORAGE_KEY = 'shine-shop-auth';
 const MAX_OWNERSHIP_PCT = 50;
 const REFRESH_MS = 15000;
+const SNAPSHOT_MS = 60000;
 const HISTORY_TTL_MS = 10 * 60 * 1000;
 const SEEN_KEY = 'invest-order-seen';
 const PV = { up: '#089981', dn: '#f23645', flat: '#787b86', grid: 'rgba(255,255,255,0.06)', axis: '#787b86', bg: '#0f0f12' };
@@ -322,12 +323,14 @@ let chartPts = [];
 let ownerFormLoaded = false;
 let refreshTimer = null;
 let ordTouched = [];
+let lastSnapshotAt = 0;
 
 // pool
 let poolMode = 'hour';
 let poolRange = 24;
 let poolRows = [];        // harian, terbaru dulu
 let poolHourly = [];      // per jam, lama → baru
+let poolHourlyInfo = null; // diagnosis dari server
 let poolLiveMeta = { live_pool: 0, live_profit: 0 };
 
 // ---------- helpers ----------
@@ -389,11 +392,22 @@ async function init() {
   } catch (_) {}
 
   renderPoolTabs();
+  setupPoolResize();
   await refreshAll();
   if (isOwner) loadOwnerForm(false);
   refreshTimer = setInterval(() => { if (!document.hidden) refreshAll(); }, REFRESH_MS);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshAll(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshAll(); drawPoolChart(); drawChart(); } });
   window.addEventListener('resize', () => { drawChart(); drawPoolChart(); });
+  window.addEventListener('load', () => { drawChart(); drawPoolChart(); });
+}
+
+// Gambar ulang grafik pool saat kotaknya berubah ukuran (misal layout selesai dimuat, rotasi layar)
+function setupPoolResize() {
+  const box = $('poolBox');
+  if (!box) return;
+  if (window.ResizeObserver) {
+    new ResizeObserver(() => drawPoolChart()).observe(box);
+  }
 }
 
 async function waitForSession() {
@@ -411,10 +425,19 @@ async function waitForSession() {
 
 async function refreshAll() {
   await Promise.all([
+    snapshotPool(),
     loadState(), loadPortfolio(), loadOrders(), loadMyOrders(),
     loadPoolDaily(), loadPoolHourly(),
     isOwner ? loadAutoProfit() : Promise.resolve()
   ]);
+}
+
+// Catat snapshot pool dari halaman (sebagai cadangan jika pg_cron belum jalan).
+// Server memakai ON CONFLICT per menit, jadi panggilan berulang tidak membuat data ganda.
+async function snapshotPool() {
+  if (Date.now() - lastSnapshotAt < SNAPSHOT_MS) return;
+  lastSnapshotAt = Date.now();
+  try { await sb.rpc('invest_snapshot_pool'); } catch (_) {}
 }
 
 // ---------- data: state ----------
@@ -513,7 +536,7 @@ async function loadPoolHourly() {
       .sort((a, b) => a.t.localeCompare(b.t));
   } catch (e) {
     poolHourly = [];
-    if (poolMode === 'hour') $('poolSummary').textContent = 'Grafik per jam gagal dimuat: ' + (e.message || e);
+    poolHourlyInfo = { error: e.message || String(e) };
   }
   if (poolMode === 'hour') { renderPoolSummary(); drawPoolChart(); }
 }
@@ -594,9 +617,13 @@ function renderPoolSummary() {
   if (!k.length) {
     pill.textContent = '—';
     pill.className = 'pill off';
-    $('poolSummary').textContent = poolMode === 'hour'
-      ? 'Belum ada data per jam. Pastikan snapshot pool sudah berjalan.'
-      : 'Belum ada data pool harian.';
+    if (poolMode === 'hour') {
+      $('poolSummary').textContent = poolHourlyInfo && poolHourlyInfo.error
+        ? 'Grafik per jam gagal dimuat: ' + poolHourlyInfo.error
+        : 'Belum ada data per jam. Snapshot kosong atau nilainya 0. Cek tabel invest_pool_snapshots dan rumus invest_live_pool().';
+    } else {
+      $('poolSummary').textContent = 'Belum ada data pool harian.';
+    }
     return;
   }
   const first = k[0].open;
@@ -616,7 +643,7 @@ function drawPoolChart() {
   const c = $('poolChart');
   if (!c) return;
   const w = c.clientWidth, h = c.clientHeight;
-  if (!w || !h) return;
+  if (!w || !h) { requestAnimationFrame(drawPoolChart); return; }
   const dpr = window.devicePixelRatio || 1;
   c.width = w * dpr; c.height = h * dpr;
   const ctx = c.getContext('2d');
