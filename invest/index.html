@@ -301,7 +301,7 @@ body{background:radial-gradient(1200px 500px at 50% -10%,rgba(124,58,237,.25),tr
       <button class="btn btn-ghost" style="flex:1" id="btnTogglePrimary" onclick="guard(this, togglePrimaryOpen)">Buka / tutup primary</button>
     </div>
     <div class="preview" id="autoProfitBox">Memuat bagi hasil otomatis…</div>
-    <div class="hint">Bagi hasil berjalan <b>otomatis setiap hari pukul 00:30 WIB</b> untuk keuntungan toko hari sebelumnya: <span id="hPctInv">30</span>% dibagi ke pemegang lembar sesuai proporsi. Tidak perlu input manual.</div>
+    <div class="hint">Bagi hasil <b>LIVE</b> saat pool naik (dicek otomatis ~tiap 5 menit / saat buka halaman) untuk keuntungan toko hari sebelumnya: <span id="hPctInv">30</span>% dibagi ke pemegang lembar sesuai proporsi. Tidak perlu input manual.</div>
   </div>
 </div>
 
@@ -422,10 +422,11 @@ async function waitForSession() {
 }
 
 async function refreshAll() {
+  try { await sb.rpc('invest_payout_live_delta'); } catch (_) {}
   await Promise.all([
     loadState(), loadPortfolio(), loadOrders(), loadMyOrders(),
     loadPoolHistory(),
-    isOwner ? loadAutoProfit() : Promise.resolve()
+    loadAutoProfit()
   ]);
 }
 
@@ -489,43 +490,106 @@ function normPoolRow(r) {
   };
 }
 
+
+function normPoolRow(r) {
+  return {
+    day: String(r.day || r.date || '').slice(0, 10),
+    pool: Number(r.pool != null ? r.pool : 0) || 0,
+    paid: Number(r.paid != null ? r.paid : 0) || 0,
+    store_profit: Number(r.store_profit != null ? r.store_profit : 0) || 0,
+    status: r.status || '',
+    carried: !!r.carried,
+    live: !!r.live
+  };
+}
+
+let poolLiveMeta = { live_pool: 0, live_profit: 0 };
+
 async function loadPoolHistory() {
   try {
     const { data, error } = await sb.rpc('invest_pool_history', { p_days: 30 });
     if (error) throw error;
-    let rows = data;
-    if (rows && !Array.isArray(rows)) rows = rows.data || rows.rows || rows.history || [];
+    let payload = data;
+    let rows = payload;
+    if (payload && !Array.isArray(payload)) {
+      poolLiveMeta.live_pool = Number(payload.live_pool) || 0;
+      poolLiveMeta.live_profit = Number(payload.live_profit) || 0;
+      rows = payload.data || payload.rows || payload.history || [];
+    }
     poolRows = (Array.isArray(rows) ? rows : [])
       .map(normPoolRow)
       .filter(r => r.day)
       .sort((a, b) => b.day.localeCompare(a.day));
+    // Carry di client juga: jangan biarkan 0 di tengah jika ada nilai sebelumnya
+    poolRows = applyCarryForward(poolRows);
     renderPoolSummary();
     drawPoolChart();
   } catch (e) {
-    $('poolSummary').textContent = 'Riwayat pool belum tersedia: ' + (e.message || e);
+    try {
+      const a = await sb.from('invest_auto_runs').select('period_date,pool,paid,store_profit,status').order('period_date', { ascending: false }).limit(30);
+      let rows = (a.data || []).map(x => ({ day: x.period_date, pool: x.pool, paid: x.paid, store_profit: x.store_profit, status: x.status }));
+      poolRows = applyCarryForward(rows.map(normPoolRow).filter(r => r.day).sort((a,b)=>b.day.localeCompare(a.day)));
+      renderPoolSummary();
+      drawPoolChart();
+      if (!poolRows.length) $('poolSummary').textContent = 'Belum ada data pool. ' + (e.message || '');
+    } catch (e2) {
+      $('poolSummary').textContent = 'Pool: ' + (e.message || e);
+    }
   }
+}
+
+/** poolRows newest-first → isi lubang 0 dengan nilai hari lebih lama yang terakhir non-zero */
+function applyCarryForward(rowsNewestFirst) {
+  if (!rowsNewestFirst.length) return rowsNewestFirst;
+  // kerja dari lama → baru
+  const asc = rowsNewestFirst.slice().sort((a, b) => a.day.localeCompare(b.day));
+  let last = null;
+  for (let i = 0; i < asc.length; i++) {
+    const p = Number(asc[i].pool) || 0;
+    if (p > 0) {
+      last = p;
+    } else if (last != null && asc[i].status !== 'live') {
+      // jangan paksa 0 — stay di last
+      asc[i] = Object.assign({}, asc[i], { pool: last, carried: true });
+    }
+  }
+  return asc.sort((a, b) => b.day.localeCompare(a.day));
 }
 
 function setPoolRange(d, el) {
   poolDays = d;
-  document.querySelectorAll('[data-pool]').forEach(t => t.classList.toggle('on', t === el));
+  document.querySelectorAll('[data-pool]').forEach(t => t.classList.toggle('on', Number(t.getAttribute('data-pool')) === d || t === el));
   renderPoolSummary();
   drawPoolChart();
 }
 
-// N hari terbaru, urut lama ke baru
 function visiblePoolRows() {
-  return poolRows.slice(0, poolDays).slice().reverse();
+  const n = Number(poolDays) || 7;
+  return poolRows.slice(0, n).slice().reverse(); // lama → baru
 }
 
-// Bentuk candle: open = close hari sebelumnya, close = pool hari itu
 function poolCandles() {
+  const rows = visiblePoolRows();
   let prev = null;
-  return visiblePoolRows().map(r => {
-    const close = r.pool;
+  if (rows.length) {
+    const older = poolRows.filter(r => r.day < rows[0].day).sort((a,b)=>b.day.localeCompare(a.day));
+    if (older.length) prev = Number(older[0].pool) || 0;
+  }
+  return rows.map(r => {
+    const close = Number(r.pool) || 0;
     const open = prev == null ? close : prev;
     prev = close;
-    return { day: r.day, open, close, paid: r.paid, status: r.status };
+    return {
+      day: r.day,
+      open, close,
+      high: Math.max(open, close),
+      low: Math.min(open, close),
+      paid: r.paid,
+      status: r.status,
+      live: r.live,
+      carried: r.carried,
+      dir: close > open ? 1 : (close < open ? -1 : 0)
+    };
   });
 }
 
@@ -535,19 +599,20 @@ function renderPoolSummary() {
   if (!k.length) {
     pill.textContent = '—';
     pill.className = 'pill off';
-    $('poolSummary').textContent = 'Belum ada data pool untuk rentang ini.';
+    $('poolSummary').textContent = 'Belum ada data pool.';
     return;
   }
   const first = k[0].open;
   const last = k[k.length - 1].close;
-  const chg = first ? ((last - first) / first) * 100 : 0;
-  const totalPaid = k.reduce((a, r) => a + r.paid, 0);
-  const up = last >= first;
-  pill.textContent = (up ? '▲ +' : '▼ ') + Math.abs(chg).toFixed(2) + '%';
-  pill.className = 'pill ' + (up ? 'on' : 'off');
+  const chg = first > 0 ? ((last - first) / first) * 100 : 0;
+  const live = poolLiveMeta.live_pool || last;
+  const up = last > first, flat = last === first;
+  pill.textContent = flat ? '● 0%' : ((up ? '▲ +' : '▼ ') + Math.abs(chg).toFixed(2) + '%');
+  pill.className = 'pill ' + (flat ? 'off' : (up ? 'on' : 'off'));
   $('poolSummary').innerHTML =
-    'Pool ' + (up ? '<b class="up">naik</b>' : '<b class="down">turun</b>') + ' dari <b>' + rp(first) + '</b> ke <b>' + rp(last) +
-    '</b> dalam ' + k.length + ' hari · Terbayar: <b>' + rp(totalPaid) + '</b>';
+    'Pool <b>' + rp(last) + '</b>' + (k[k.length-1].live ? ' <span class="up">(LIVE)</span>' : '') +
+    ' · rentang ' + k.length + ' hari: ' + rp(first) + ' → ' + rp(last) +
+    ' · LIVE hari ini <b class="up">' + rp(live) + '</b> (update tanpa tunggu jam 00)';
 }
 
 function drawPoolChart() {
@@ -555,70 +620,72 @@ function drawPoolChart() {
   if (!c) return;
   const w = c.clientWidth, h = c.clientHeight;
   if (!w || !h) return;
-
   const dpr = window.devicePixelRatio || 1;
-  c.width = w * dpr;
-  c.height = h * dpr;
+  c.width = w * dpr; c.height = h * dpr;
   const ctx = c.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.fillStyle = PV.bg;
+  ctx.fillStyle = '#0f0f12';
   ctx.fillRect(0, 0, w, h);
 
   const k = poolCandles();
   if (!k.length) {
-    ctx.fillStyle = PV.axis;
+    ctx.fillStyle = '#64748b';
     ctx.font = '12px Quicksand, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText('Belum ada data pool', w / 2, h / 2);
-    c._bars = [];
     return;
   }
 
   const padL = 4, padR = 66, padT = 12, padB = 24;
-  const plotW = w - padL - padR;
-  const plotH = h - padT - padB;
-
-  // Skala harga otomatis, dengan ruang atas dan bawah
+  const plotW = w - padL - padR, plotH = h - padT - padB;
   const vals = k.flatMap(x => [x.open, x.close]);
   let lo = Math.min(...vals), hi = Math.max(...vals);
-  if (hi === lo) { const d = Math.max(1, lo * 0.05); hi += d; lo = Math.max(0, lo - d); }
-  const m = (hi - lo) * 0.12;
-  const top = hi + m, bot = Math.max(0, lo - m), span = top - bot;
+  // Skala jangan ambruk ke 0 kalau semua nilai jauh di atas 0
+  if (!(hi > lo)) { const d = Math.max(1000, hi * 0.05 || 1000); hi += d; lo = Math.max(0, lo - d); }
+  const pad = (hi - lo) * 0.12;
+  let top = hi + pad, bot = lo - pad;
+  if (bot < 0) bot = 0;
+  // Jika min masih jauh di atas 0, jangan tarik sumbu ke 0 (biar candle tidak “turun ke lantai”)
+  if (lo > 0 && bot < lo * 0.5) bot = lo * 0.85;
+  const span = top - bot || 1;
   const yOf = v => padT + (1 - (v - bot) / span) * plotH;
 
-  // Grid horizontal + label harga di kanan
+  const colUp = '#089981', colDn = '#f23645', colFlat = '#787b86';
   ctx.font = '10.5px Quicksand, sans-serif';
-  ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.lineWidth = 1;
   for (let g = 0; g <= 4; g++) {
     const v = bot + (span * g) / 4;
     const y = yOf(v);
-    ctx.strokeStyle = PV.grid;
+    ctx.strokeStyle = 'rgba(255,255,255,0.06)';
     ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
-    ctx.fillStyle = PV.axis;
-    ctx.fillText(num(Math.round(v)), w - padR + 8, y);
+    ctx.fillStyle = '#787b86';
+    ctx.textAlign = 'left';
+    ctx.fillText(typeof num === 'function' ? num(Math.round(v)) : String(Math.round(v)), w - padR + 8, y);
   }
 
-  // Candle
   const step = plotW / k.length;
-  const bodyW = Math.max(3, Math.min(18, step * 0.62));
+  const bodyW = Math.max(3, Math.min(18, step * 0.55));
   const bars = [];
   k.forEach((c_, i) => {
     const cx = padL + step * i + step / 2;
-    const isUp = c_.close >= c_.open;
-    const col = isUp ? PV.up : PV.dn;
+    const col = c_.dir > 0 ? colUp : (c_.dir < 0 ? colDn : colFlat);
+    const yHi = yOf(c_.high), yLo = yOf(c_.low);
+    ctx.strokeStyle = col; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(cx, yHi); ctx.lineTo(cx, yLo); ctx.stroke();
     const yT = yOf(Math.max(c_.open, c_.close));
     const yB = yOf(Math.min(c_.open, c_.close));
-    const bodyH = Math.max(2, yB - yT);
     ctx.fillStyle = col;
-    ctx.fillRect(cx - bodyW / 2, yT, bodyW, bodyH);
+    ctx.fillRect(cx - bodyW / 2, yT, bodyW, Math.max(2, yB - yT));
+    if (c_.live) {
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(cx - bodyW / 2 - 1, yT - 1, bodyW + 2, Math.max(2, yB - yT) + 2);
+    }
     bars.push({ i, x: cx, ...c_ });
   });
 
-  // Garis harga terakhir (putus-putus) + label kotak di kanan
   const last = k[k.length - 1];
-  const lastCol = last.close >= last.open ? PV.up : PV.dn;
+  const lastCol = last.dir > 0 ? colUp : (last.dir < 0 ? colDn : colFlat);
   const yLast = yOf(last.close);
   ctx.save();
   ctx.strokeStyle = lastCol;
@@ -626,303 +693,51 @@ function drawPoolChart() {
   ctx.beginPath(); ctx.moveTo(padL, yLast); ctx.lineTo(w - padR, yLast); ctx.stroke();
   ctx.restore();
   ctx.fillStyle = lastCol;
-  const boxH = 18;
-  roundRect(ctx, w - padR + 2, yLast - boxH / 2, padR - 6, boxH, 3);
-  ctx.fill();
+  ctx.fillRect(w - padR + 2, yLast - 9, padR - 6, 18);
   ctx.fillStyle = '#fff';
   ctx.font = 'bold 10.5px Quicksand, sans-serif';
-  ctx.fillText(num(Math.round(last.close)), w - padR + 7, yLast);
+  ctx.textAlign = 'left';
+  ctx.fillText(typeof num === 'function' ? num(Math.round(last.close)) : String(Math.round(last.close)), w - padR + 7, yLast);
 
-  // Label tanggal di bawah
-  ctx.fillStyle = PV.axis;
-  ctx.font = '10px Quicksand, sans-serif';
+  ctx.fillStyle = '#787b86';
+  ctx.font = '9.5px Quicksand, sans-serif';
   ctx.textAlign = 'center';
-  ctx.textBaseline = 'alphabetic';
-  const every = Math.ceil(k.length / 6);
+  ctx.textBaseline = 'top';
+  const stepLabel = Math.max(1, Math.ceil(k.length / 5));
   k.forEach((c_, i) => {
-    if (i % every !== 0 && i !== k.length - 1) return;
-    ctx.fillText(shortDate(c_.day), padL + step * i + step / 2, h - 7);
+    if (i % stepLabel !== 0 && i !== k.length - 1) return;
+    ctx.fillText((c_.day || '').slice(5), padL + step * i + step / 2, h - padB + 6);
   });
-
-  // Crosshair saat disentuh
-  const hi_ = c._hover;
-  if (hi_ != null && bars[hi_]) {
-    const b = bars[hi_];
-    ctx.save();
-    ctx.strokeStyle = 'rgba(209,212,220,.35)';
-    ctx.setLineDash([2, 3]);
-    ctx.beginPath(); ctx.moveTo(b.x, padT); ctx.lineTo(b.x, padT + plotH); ctx.stroke();
-    ctx.restore();
-  }
 
   c._bars = bars;
-  const ohlc = $('poolOhlc');
-  if (hi_ != null && bars[hi_]) {
-    const b = bars[hi_];
-    const col = b.close >= b.open ? PV.up : PV.dn;
-    ohlc.style.display = 'block';
-    ohlc.innerHTML =
-      '<span style="color:#d1d4dc">' + esc(b.day) + '</span><br>' +
-      'Buka <b style="color:' + col + '">' + num(Math.round(b.open)) + '</b> · ' +
-      'Tutup <b style="color:' + col + '">' + num(Math.round(b.close)) + '</b><br>' +
-      'Terbayar <b class="gold">' + num(Math.round(b.paid)) + '</b>' +
-      (b.status ? ' · <span style="color:#94a3b8">' + esc(b.status) + '</span>' : '');
-  } else {
-    ohlc.style.display = 'none';
-  }
-
-  bindPoolEvents(c);
-}
-
-function roundRect(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
-
-function bindPoolEvents(c) {
-  if (c._tipBound) return;
-  c._tipBound = true;
-  const pick = (clientX) => {
-    const bars = c._bars || [];
-    if (!bars.length) return null;
-    const rect = c.getBoundingClientRect();
-    const x = clientX - rect.left;
-    let best = 0, bd = Infinity;
-    bars.forEach((b, i) => { const d = Math.abs(b.x - x); if (d < bd) { bd = d; best = i; } });
-    return best;
-  };
-  c.addEventListener('mousemove', e => { c._hover = pick(e.clientX); drawPoolChart(); });
-  c.addEventListener('touchmove', e => { c._hover = pick(e.touches[0].clientX); drawPoolChart(); }, { passive: true });
-  c.addEventListener('mouseleave', () => { c._hover = null; drawPoolChart(); });
-  c.addEventListener('touchend', () => { c._hover = null; drawPoolChart(); });
-}
-
-function shortDate(d) {
-  if (!d) return '';
-  const dt = new Date(String(d).length <= 10 ? d + 'T00:00:00+07:00' : d);
-  if (isNaN(dt.getTime())) return String(d).slice(5);
-  return dt.toLocaleDateString('id-ID', { timeZone: 'Asia/Jakarta', day: '2-digit', month: 'short' });
-}
-
-// ---------- portofolio ----------
-async function loadPortfolio() {
-  try {
-    const { data, error } = await sb.rpc('invest_my_portfolio');
-    if (error) throw error;
-    if (!data || data.success === false) return;
-    portfolio = data;
-    const shares = Number(data.shares) || 0;
-    const unreal = Number(data.unrealized) || 0;
-    const dist = Number(data.distributed_profit) || 0;
-    const own = Number(data.ownership_pct) || 0;
-
-    $('pShares').textContent = fmtShares(shares);
-    $('pAvg').textContent = rp(data.avg_cost);
-    $('pVal').textContent = rp(data.market_value);
-    $('pUnreal').textContent = (unreal >= 0 ? '+' : '') + rp(unreal);
-    $('pUnreal').className = 'v ' + (unreal >= 0 ? 'up' : 'down');
-    $('pDist').textContent = rp(dist);
-    const total = dist + unreal;
-    $('pTotal').textContent = (total >= 0 ? '+' : '') + rp(total);
-    $('pTotal').className = 'v ' + (total >= 0 ? 'up' : 'down');
-
-    $('pOwnPct').textContent = pct(own);
-    const fill = $('pOwnFill');
-    fill.style.width = Math.min(100, own) + '%';
-    fill.className = 'own-fill' + (own >= MAX_OWNERSHIP_PCT * 0.9 ? ' warn' : '');
-
-    $('pHint').textContent = shares === 0
-      ? 'Kamu belum memiliki lembar. Beli dari primary atau dari papan jual.'
-      : (unreal < 0
-        ? 'Harga pasar di bawah harga beli rata-rata. Untung/rugi bisa berubah mengikuti harga pasar.'
-        : 'Untung/rugi mengikuti harga pasar terakhir. Bagi hasil sudah diterima secara terpisah.');
-  } catch (e) {
-    $('pHint').textContent = e.message || 'Gagal memuat portofolio';
+  if (!c._poolBound) {
+    c._poolBound = true;
+    const ohlc = $('poolOhlc');
+    const show = (clientX) => {
+      if (!ohlc || !c._bars) return;
+      const rect = c.getBoundingClientRect();
+      const x = clientX - rect.left;
+      let best = null, bd = Infinity;
+      c._bars.forEach(b => { const d = Math.abs(b.x - x); if (d < bd) { bd = d; best = b; } });
+      if (!best) return;
+      ohlc.style.display = 'block';
+      ohlc.innerHTML = '<b>' + best.day + '</b> ' + (best.live ? 'LIVE ' : '') +
+        (best.dir > 0 ? '▲' : (best.dir < 0 ? '▼' : '●')) +
+        ' O <b>' + rp(best.open) + '</b> C <b>' + rp(best.close) + '</b>';
+    };
+    c.addEventListener('mousemove', e => show(e.clientX));
+    c.addEventListener('touchmove', e => e.touches[0] && show(e.touches[0].clientX), { passive: true });
+    c.addEventListener('mouseleave', () => { if (ohlc) ohlc.style.display = 'none'; });
   }
 }
 
-async function loadOrders() {
-  try {
-    const { data, error } = await sb.rpc('invest_list_market_orders', { p_limit: 80, p_side: null });
-    if (error) throw error;
-    orders = (data && data.data) || [];
-    renderOrders();
-  } catch (e) {
-    $('orderList').innerHTML = '<div class="empty">' + esc(e.message || e) + '</div>';
-  }
+// Auto-refresh pool LIVE tiap 60 detik
+if (!window.__poolLiveTimer) {
+  window.__poolLiveTimer = setInterval(function () {
+    try { if (window.sb) sb.rpc('invest_payout_live_delta').then(function(){ if (typeof loadPoolHistory === 'function') loadPoolHistory(); if (typeof loadPortfolio === 'function') loadPortfolio(); }); else if (typeof loadPoolHistory === 'function') loadPoolHistory(); } catch (_) {}
+  }, 60000);
 }
 
-// ---------- order saya (riwayat selesai hilang otomatis 10 menit) ----------
-async function loadMyOrders() {
-  try {
-    // Dibungkus try/await, bukan .catch(): sb.rpc() tidak mengembalikan Promise murni
-    try { await sb.rpc('invest_purge_my_finished_orders'); } catch (_) {}
-    const { data, error } = await sb.rpc('invest_my_orders', { p_limit: 50 });
-    if (error) throw error;
-    myOrderRows = (data && data.data) || [];
-    renderMyOrders();
-  } catch (e) {
-    $('myOrders').innerHTML = '<div class="empty">' + esc(e.message || e) + '</div>';
-  }
-}
-
-function finishedAt(o) {
-  const ts = o.updated_at || o.cancelled_at || o.filled_at || o.matched_at;
-  if (ts) return new Date(ts).getTime();
-  let seen = {};
-  try { seen = JSON.parse(localStorage.getItem(SEEN_KEY) || '{}'); } catch (_) {}
-  if (!seen[o.id]) {
-    seen[o.id] = Date.now();
-    try { localStorage.setItem(SEEN_KEY, JSON.stringify(seen)); } catch (_) {}
-  }
-  return seen[o.id];
-}
-
-function visibleMyOrders() {
-  return myOrderRows.filter(o => isOpenStatus(o) || (Date.now() - finishedAt(o) < HISTORY_TTL_MS));
-}
-
-function renderMyOrders() {
-  const box = $('myOrders');
-  const rows = visibleMyOrders();
-  if (!rows.length) { box.innerHTML = '<div class="empty">Belum ada order.</div>'; return; }
-  box.innerHTML = rows.map(o => {
-    const left = orderLeft(o);
-    const open = isOpenStatus(o) && !o.is_primary;
-    const done = !isOpenStatus(o);
-    const label = done
-      ? (String(o.status || '').toLowerCase().includes('cancel') ? 'dibatalkan' : 'terisi') + ' · hilang otomatis dalam 10 menit'
-      : 'antrean #' + queuePos(o);
-    return `
-      <div class="order ${done ? 'done' : ''}">
-        <div style="min-width:70px"><span class="tag ${o.side === 'sell' ? 'tag-sell' : 'tag-buy'}">${o.side === 'sell' ? 'JUAL' : 'BELI'}</span></div>
-        <div class="meta">
-          <b>${fmtShares(left)}</b> / ${fmtShares(o.shares)} lembar @ <b>${rp(o.price_per_share)}</b>
-          <small>${esc(label)}</small>
-        </div>
-        ${open ? `<button class="btn btn-danger btn-sm" onclick="guard(this, () => cancelOrder('${esc(o.id)}'))">Batalkan</button>` : ''}
-      </div>`;
-  }).join('');
-}
-
-// ---------- papan bid / ask ----------
-function buildLevels(side, openOrders) {
-  const m = new Map();
-  openOrders.filter(o => o.side === side).forEach(o => {
-    const p = Number(o.price_per_share) || 0;
-    if (!m.has(p)) m.set(p, { price: p, qty: 0, count: 0, primary: false, orders: [] });
-    const L = m.get(p);
-    L.qty += orderLeft(o);
-    L.count += 1;
-    if (o.is_primary) L.primary = true;
-    L.orders.push(o);
-  });
-  const arr = [...m.values()];
-  arr.forEach(L => L.orders.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))));
-  return arr.sort((a, b) => side === 'buy' ? b.price - a.price : a.price - b.price);
-}
-
-function queuePos(o) {
-  const open = orders.filter(x => x.side === o.side && Number(x.price_per_share) === Number(o.price_per_share) && orderLeft(x) > 0);
-  open.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
-  const idx = open.findIndex(x => String(x.id) === String(o.id));
-  return idx >= 0 ? idx + 1 : '-';
-}
-
-function renderBook() {
-  const openOrders = orders.filter(o => orderLeft(o) > 0);
-  const bids = buildLevels('buy', openOrders);
-  const asks = buildLevels('sell', openOrders);
-  const top = bids.slice(0, 8), low = asks.slice(0, 8);
-  const maxQty = Math.max(1, ...top.map(L => L.qty), ...low.map(L => L.qty));
-
-  const bestBid = bids[0] ? bids[0].price : null;
-  const bestAsk = asks[0] ? asks[0].price : null;
-  const spread = bestBid != null && bestAsk != null ? bestAsk - bestBid : null;
-  const last = Number(state && (state.last_market_price || state.price_per_share)) || 0;
-  const bidQty = openOrders.filter(o => o.side === 'buy').reduce((a, o) => a + orderLeft(o), 0);
-  const askUserQty = openOrders.filter(o => o.side === 'sell' && !o.is_primary).reduce((a, o) => a + orderLeft(o), 0);
-  const askAllQty = openOrders.filter(o => o.side === 'sell').reduce((a, o) => a + orderLeft(o), 0);
-  const totalP = bidQty + askUserQty;
-  const bidShare = totalP > 0 ? (bidQty / totalP) * 100 : 50;
-
-  $('bookTop').innerHTML =
-    '<div class="stat"><div class="l">Harga terakhir</div><div class="v">' + rp(last) + '</div></div>' +
-    '<div class="stat"><div class="l">Best bid</div><div class="v up">' + (bestBid != null ? rp(bestBid) : '—') + '</div></div>' +
-    '<div class="stat"><div class="l">Best ask</div><div class="v down">' + (bestAsk != null ? rp(bestAsk) : '—') + '</div></div>';
-  $('bookPill').textContent = spread != null ? 'SPREAD ' + rp(spread) : 'LIVE';
-
-  $('bookPressure').innerHTML =
-    '<div class="b" style="width:' + bidShare.toFixed(1) + '%"></div>' +
-    '<div class="a" style="width:' + (100 - bidShare).toFixed(1) + '%"></div>';
-  const tekanan = askUserQty > bidQty ? 'Tekanan JUAL lebih besar: harga primary cenderung turun'
-    : (bidQty > askUserQty ? 'Tekanan BELI lebih besar: harga primary cenderung naik' : 'Seimbang');
-  $('bookPressureText').innerHTML =
-    'Beli ' + fmtShares(bidQty) + ' lembar · Jual (user) ' + fmtShares(askUserQty) + ' lembar' +
-    (askAllQty > askUserQty ? ' · primary ' + fmtShares(askAllQty - askUserQty) : '') + '<br><b>' + tekanan + '</b>';
-
-  const row = (L, side) => {
-    const first = L.orders[0];
-    const w = Math.round((L.qty / maxQty) * 100);
-    const click = side === 'buy'
-      ? `guard(this, () => takeOrder('${esc(first.id)}', ${orderLeft(first)}, ${L.price}, 'sell', false))`
-      : `guard(this, () => takeOrder('${esc(first.id)}', ${orderLeft(first)}, ${L.price}, 'buy', ${!!first.is_primary}))`;
-    return `<div class="book-row ${side === 'buy' ? 'bid' : 'ask'} ${L.primary ? 'primary' : ''}" onclick="${click}">
-      <span class="bar" style="width:${w}%"></span>
-      <span class="q">${L.count}</span>
-      <span class="q">${fmtShares(L.qty)}</span>
-      <span class="px" style="text-align:right">${num(L.price)}${L.primary ? ' <small style="color:#fbbf24">P</small>' : ''}</span>
-    </div>`;
-  };
-  $('bookBids').innerHTML = top.length ? top.map(L => row(L, 'buy')).join('') : '<div class="book-empty">Belum ada bid</div>';
-  $('bookAsks').innerHTML = low.length ? low.map(L => row(L, 'sell')).join('') : '<div class="book-empty">Belum ada ask</div>';
-}
-
-// ---------- papan jual/beli ----------
-function renderOrders() {
-  renderBook();
-  const box = $('orderList');
-  const rows = orders.filter(o => boardFilter === 'all' || o.side === boardFilter);
-  $('boardStats').textContent =
-    'Jual: ' + orders.filter(o => o.side === 'sell').length +
-    ' · Beli: ' + orders.filter(o => o.side === 'buy').length +
-    (state && state.primary_open && Number(state.shares_available) > 0
-      ? ' · Primary: ' + fmtShares(state.shares_available) + ' lembar @ ' + rp(state.price_per_share)
-      : ' · Primary: tutup/habis');
-  if (!rows.length) { box.innerHTML = '<div class="empty">Papan kosong.</div>'; return; }
-
-  box.innerHTML = rows.map(o => {
-    const left = orderLeft(o);
-    const isPri = !!o.is_primary;
-    const isMine = o.user_id === me.id;
-    const canTake = !isMine && o.side === 'sell' && left > 0;
-    const canFill = !isMine && o.side === 'buy' && left > 0;
-    const canCancel = isMine && !isPri && isOpenStatus(o);
-    const pr = Number(o.price_per_share) || 0;
-    let action = '';
-    if (canTake) action = `<button class="btn btn-green btn-sm" onclick="guard(this, () => takeOrder('${esc(o.id)}', ${left}, ${pr}, 'buy', ${isPri}))">Beli</button>`;
-    if (canFill) action = `<button class="btn btn-cyan btn-sm" onclick="guard(this, () => takeOrder('${esc(o.id)}', ${left}, ${pr}, 'sell', false))">Jual ke sini</button>`;
-    if (canCancel) action = `<button class="btn btn-danger btn-sm" onclick="guard(this, () => cancelOrder('${esc(o.id)}'))">Batalkan</button>`;
-    return `
-      <div class="order ${isPri ? 'primary' : ''} ${isMine ? 'mine' : ''}">
-        <div style="min-width:70px">
-          <span class="tag ${o.side === 'sell' ? 'tag-sell' : 'tag-buy'}">${o.side === 'sell' ? 'JUAL' : 'BELI'}</span>
-          ${isPri ? '<span class="tag tag-pri">PRIMARY</span>' : ''}
-          ${isMine ? '<span class="tag tag-mine">KAMU</span>' : ''}
-        </div>
-        <div class="meta">
-          <b>${fmtShares(left)}</b> lembar @ <b>${rp(o.price_per_share)}</b>
-          <small>${isPri ? 'Dari owner' : (isMine ? 'Order kamu' : esc(o.email || 'user'))}</small>
-        </div>
-        ${action}
-      </div>`;
-  }).join('');
-}
 
 // ---------- grafik harga ----------
 function setRange(r, el) {
@@ -1242,21 +1057,37 @@ async function togglePrimaryOpen() {
 }
 
 async function loadAutoProfit() {
+  const box = $('autoProfitBox');
+  if (!box) return;
   try {
-    const { data, error } = await sb.rpc('invest_auto_status');
-    if (error) throw error;
-    const box = $('autoProfitBox');
+    let data = null;
+    try {
+      const r = await Promise.race([
+        sb.rpc('invest_auto_status'),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000))
+      ]);
+      if (r.error) throw r.error;
+      data = r.data;
+    } catch (e1) {
+      data = { day: null, status: 'none', live_pool: 0, live_profit: 0 };
+    }
+    const live = Number(data && data.live_pool) || 0;
+    const liveP = Number(data && data.live_profit) || 0;
     if (!data || !data.day) {
-      box.innerHTML = 'Belum ada bagi hasil. Pembagian pertama berjalan h+1 setelah keuntungan toko tercatat.';
+      box.innerHTML =
+        'Belum ada distribusi malam otomatis.<br>' +
+        '<b class="up">Pool LIVE hari ini: ' + rp(live) + '</b> (dari profit toko ' + rp(liveP) + ')<br>' +
+        '<span style="color:#94a3b8">Grafik pool update realtime; pembagian saldo ke investor tetap jam 00:00 WIB.</span>';
       return;
     }
-    const st = data.status === 'done' ? '✅ Dibagikan' : '⏸ Dilewati (keuntungan ≤ 0)';
+    const st = data.status === 'done' ? '✅ Dibagikan'
+      : (data.status === 'skipped' ? '⏸ Dilewati (≤0)' : String(data.status || '—'));
     box.innerHTML =
-      'Bagi hasil terakhir: <b>' + esc(data.day) + '</b> · ' + st + '<br>' +
-      'Keuntungan toko: <b>' + rp(data.store_profit) + '</b><br>' +
-      'Pool investor (' + investorPct() + '%): <b>' + rp(data.pool) + '</b> · Terbayar: <b>' + rp(data.paid) + '</b>';
+      'Terakhir distribusi: <b>' + esc(String(data.day)) + '</b> · ' + st + '<br>' +
+      'Pool tercatat: <b>' + rp(data.pool) + '</b> · Terbayar: <b>' + rp(data.paid) + '</b><br>' +
+      '<b class="up">Pool LIVE hari ini: ' + rp(live) + '</b> (profit toko ' + rp(liveP) + ')';
   } catch (e) {
-    $('autoProfitBox').textContent = 'Status bagi hasil belum tersedia: ' + (e.message || e);
+    box.innerHTML = 'Status: ' + esc(e.message || String(e));
   }
 }
 
