@@ -518,13 +518,14 @@ async function loadPoolHourly() {
   if (poolMode === 'hour') { renderPoolSummary(); drawPoolChart(); }
 }
 
-// poolRows terbaru dulu. Hari dengan pool 0 (bukan LIVE) diisi nilai terakhir yang non-zero.
+// Hari dengan pool 0 diisi nilai terakhir yang lebih dari 0 (berlaku juga untuk hari LIVE).
+// poolRows terbaru dulu.
 function applyCarryForward(rowsNewestFirst) {
   const asc = rowsNewestFirst.slice().sort((a, b) => a.day.localeCompare(b.day));
   let last = null;
   for (let i = 0; i < asc.length; i++) {
     if (asc[i].pool > 0) last = asc[i].pool;
-    else if (last != null && !asc[i].live) asc[i] = Object.assign({}, asc[i], { pool: last, carried: true });
+    else if (last != null) asc[i] = Object.assign({}, asc[i], { pool: last, carried: true });
   }
   return asc.sort((a, b) => b.day.localeCompare(a.day));
 }
