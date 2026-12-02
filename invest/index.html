@@ -153,7 +153,16 @@ body.is-owner .admin-only{display:block}
   <!-- GRAFIK POOL INVESTOR (CANDLESTICK) -->
   <div class="card" id="poolCard">
     <h3>💰 Pool Investor <span class="pill off" id="poolPill">—</span></h3>
-    <div id="poolModeTabs" style="display:flex;gap:6px;margin-bottom:8px"></div>
+    <div style="display:flex;gap:6px;margin-bottom:8px;align-items:center;flex-wrap:wrap">
+      <div id="poolModeTabs" style="display:flex;gap:6px;flex:1;min-width:0"></div>
+      <div id="poolZoomBar" style="display:flex;gap:4px;align-items:center;flex-shrink:0">
+        <button type="button" class="btn btn-ghost btn-sm" onclick="poolZoomOut()" title="Zoom out">−</button>
+        <span id="poolZoomLabel" style="font-size:11px;font-weight:800;color:#c4b5fd;min-width:36px;text-align:center">1×</span>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="poolZoomIn()" title="Zoom in">+</button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="poolZoomReset()" title="Reset">⟲</button>
+      </div>
+    </div>
+    <div class="hint" style="margin:0 0 6px">Pinch / scroll-zoom · geser untuk hari sebelumnya (maks. 30 hari)</div>
     <div class="pool-box" id="poolBox">
       <canvas id="poolChart"></canvas>
       <div class="pool-ohlc" id="poolOhlc"></div>
@@ -162,7 +171,7 @@ body.is-owner .admin-only{display:block}
       <span><i style="background:#089981"></i>Naik</span>
       <span><i style="background:#f23645"></i>Turun</span>
       <span><i style="background:transparent;border:1px solid #fbbf24"></i>LIVE</span>
-      <span>Data 7 hari · geser grafik ke kiri untuk melihat yang lama</span>
+      <span>Maks. 30 hari · zoom +/− · geser untuk riwayat</span>
     </div>
     <div class="hint" id="poolSummary">Memuat data pool…</div>
   </div>
@@ -302,7 +311,7 @@ const HISTORY_TTL_MS = 10 * 60 * 1000;
 const SEEN_KEY = 'invest-order-seen';
 const PV = { up: '#089981', dn: '#f23645', flat: '#787b86', grid: 'rgba(255,255,255,0.06)', axis: '#787b86', bg: '#0f0f12' };
 const POOL_MODES = [['m5', '5 menit'], ['hour', 'Per jam'], ['day', 'Harian']];
-const POOL_DAYS = 7;
+const POOL_DAYS = 30;
 
 let sb = null;
 let me = null;
@@ -323,6 +332,10 @@ let lastSnapshotAt = 0;
 // pool
 let poolMode = 'hour';
 let poolNeedsScroll = true;
+let poolZoom = 1;           // 0.5x … 4x lebar candle
+const POOL_ZOOM_MIN = 0.5;
+const POOL_ZOOM_MAX = 4;
+
 let poolDaily = [];        // harian, terbaru dulu
 let poolHourly = [];       // per jam, lama → baru
 let poolFive = [];         // 5 menit, lama → baru
@@ -566,6 +579,7 @@ function renderPoolTabs() {
   ).join('');
 }
 
+
 function setPoolMode(m) {
   poolMode = m;
   poolNeedsScroll = true;
@@ -574,11 +588,45 @@ function setPoolMode(m) {
   drawPoolChart();
 }
 
+function setPoolZoom(z, anchorX) {
+  const box = $('poolBox');
+  const prevZ = poolZoom;
+  poolZoom = Math.max(POOL_ZOOM_MIN, Math.min(POOL_ZOOM_MAX, z));
+  if (Math.abs(poolZoom - prevZ) < 0.001) return;
+  // jaga posisi scroll relatif ke titik zoom
+  let ratio = 0.5;
+  if (box && box.scrollWidth > 0) {
+    if (anchorX != null) {
+      ratio = (box.scrollLeft + anchorX) / Math.max(1, box.scrollWidth);
+    } else {
+      ratio = (box.scrollLeft + box.clientWidth / 2) / Math.max(1, box.scrollWidth);
+    }
+  }
+  poolNeedsScroll = false;
+  renderPoolSummary();
+  drawPoolChart();
+  if (box) {
+    requestAnimationFrame(() => {
+      const target = ratio * box.scrollWidth - box.clientWidth / 2;
+      box.scrollLeft = Math.max(0, target);
+    });
+  }
+  const zl = $('poolZoomLabel');
+  if (zl) zl.textContent = (Math.round(poolZoom * 100) / 100) + '×';
+}
+
+function poolZoomIn() { setPoolZoom((poolZoom || 1) * 1.25); }
+function poolZoomOut() { setPoolZoom((poolZoom || 1) / 1.25); }
+function poolZoomReset() { setPoolZoom(1); poolNeedsScroll = true; drawPoolChart(); }
+
+
 // Lebar per candle (px). 0 = muat pas dengan lebar kotak.
 function poolPerCandle() {
-  if (poolMode === 'm5') return 4;
-  if (poolMode === 'hour') return 6;
-  return 0;
+  const z = Math.max(POOL_ZOOM_MIN, Math.min(POOL_ZOOM_MAX, poolZoom || 1));
+  if (poolMode === 'm5') return Math.max(2, 4 * z);
+  if (poolMode === 'hour') return Math.max(3, 6 * z);
+  // harian: base 14px * zoom (selalu bisa digeser jika > viewport)
+  return Math.max(6, 14 * z);
 }
 
 function barsToCandles(bars) {
@@ -756,6 +804,8 @@ function drawPoolChart() {
     box.scrollLeft = box.scrollWidth;
     poolNeedsScroll = false;
   }
+  const zl = $('poolZoomLabel');
+  if (zl) zl.textContent = (Math.round((poolZoom || 1) * 100) / 100) + '×';
 
   bindPoolEvents(c);
 }
@@ -764,8 +814,10 @@ function bindPoolEvents(c) {
   if (c._poolBound) return;
   c._poolBound = true;
   const ohlc = $('poolOhlc');
+  const box = $('poolBox');
+
   const show = (clientX) => {
-    if (!c._bars || !c._bars.length) return;
+    if (!c._bars || !c._bars.length || !ohlc) return;
     const rect = c.getBoundingClientRect();
     const x = clientX - rect.left;
     let best = null, bd = Infinity;
@@ -777,9 +829,77 @@ function bindPoolEvents(c) {
       'O <b>' + rp(best.open) + '</b> H <b>' + rp(best.high) + '</b><br>' +
       'L <b>' + rp(best.low) + '</b> C <b>' + rp(best.close) + '</b>';
   };
-  c.addEventListener('mousemove', e => show(e.clientX));
-  c.addEventListener('touchmove', e => { if (e.touches[0]) show(e.touches[0].clientX); }, { passive: true });
-  c.addEventListener('mouseleave', () => { ohlc.style.display = 'none'; });
+
+  c.addEventListener('mousemove', e => {
+    if (!c._dragging) show(e.clientX);
+  });
+  c.addEventListener('mouseleave', () => { if (ohlc) ohlc.style.display = 'none'; });
+
+  // Wheel zoom (ctrl/cmd atau trackpad pinching sering kirim ctrlKey)
+  const onWheel = (e) => {
+    if (!box) return;
+    // zoom jika ctrl/meta ATAU deltaY dengan shift, else biarkan scroll horizontal natural
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      const rect = box.getBoundingClientRect();
+      const ax = e.clientX - rect.left;
+      const factor = e.deltaY > 0 ? (1 / 1.12) : 1.12;
+      setPoolZoom((poolZoom || 1) * factor, ax);
+    } else if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.shiftKey) {
+      e.preventDefault();
+      box.scrollLeft += e.deltaY;
+    }
+  };
+  box.addEventListener('wheel', onWheel, { passive: false });
+
+  // Drag pan (mouse)
+  let drag = null;
+  const onDown = (clientX, isTouch) => {
+    drag = { x: clientX, left: box.scrollLeft, touch: isTouch };
+    c._dragging = true;
+  };
+  const onMove = (clientX) => {
+    if (!drag) return;
+    box.scrollLeft = drag.left - (clientX - drag.x);
+    show(clientX);
+  };
+  const onUp = () => { drag = null; c._dragging = false; };
+
+  c.addEventListener('mousedown', e => {
+    if (e.button !== 0) return;
+    onDown(e.clientX, false);
+  });
+  window.addEventListener('mousemove', e => { if (drag && !drag.touch) onMove(e.clientX); });
+  window.addEventListener('mouseup', onUp);
+
+  // Touch: 1 jari = pan (native scroll juga ok), 2 jari = pinch zoom
+  let pinch = null;
+  box.addEventListener('touchstart', e => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinch = { dist: Math.hypot(dx, dy) || 1, zoom: poolZoom || 1 };
+      c._dragging = true;
+    } else if (e.touches.length === 1) {
+      onDown(e.touches[0].clientX, true);
+      show(e.touches[0].clientX);
+    }
+  }, { passive: true });
+
+  box.addEventListener('touchmove', e => {
+    if (pinch && e.touches.length === 2) {
+      e.preventDefault();
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy) || 1;
+      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2 - box.getBoundingClientRect().left;
+      setPoolZoom(pinch.zoom * (dist / pinch.dist), midX);
+    } else if (e.touches[0]) {
+      show(e.touches[0].clientX);
+    }
+  }, { passive: false });
+
+  box.addEventListener('touchend', () => { pinch = null; onUp(); }, { passive: true });
 }
 
 // ---------- portofolio ----------
@@ -1350,6 +1470,10 @@ window.setBoard = setBoard;
 window.setSide = setSide;
 window.setRange = setRange;
 window.setPoolMode = setPoolMode;
+window.poolZoomIn = poolZoomIn;
+window.poolZoomOut = poolZoomOut;
+window.poolZoomReset = poolZoomReset;
+window.setPoolZoom = setPoolZoom;
 window.saveSettings = saveSettings;
 window.togglePrimaryOpen = togglePrimaryOpen;
 window.loadOwnerForm = loadOwnerForm;
