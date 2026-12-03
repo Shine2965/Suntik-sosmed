@@ -100,10 +100,24 @@ function pickKey(req, body) {
   ).trim();
 }
 
-function markupPrice(raw) {
+function markupPrice(raw, discountPct) {
   const n = parseFloat(raw);
   if (!isFinite(n) || n < 0) return 0;
-  return Math.ceil(n * (1 + MARKUP));
+  let p = n * (1 + MARKUP);
+  const d = Math.max(0, Math.min(50, parseFloat(discountPct) || 0));
+  if (d > 0) p = p * (1 - d / 100);
+  return Math.max(1, Math.ceil(p));
+}
+
+/** Diskon langganan 4% jika plan aktif */
+function subDiscountFromProfile(profile) {
+  if (!profile) return 0;
+  const plan = profile.subscription_plan;
+  const exp = profile.subscription_expires_at
+    ? new Date(profile.subscription_expires_at).getTime()
+    : 0;
+  if (plan && exp && exp > Date.now()) return 4;
+  return 0;
 }
 
 /** PostgREST filter value (quote jika perlu) */
@@ -194,7 +208,7 @@ async function resolveApiUser(key) {
   if (row.is_active === false) return { error: 'API key nonaktif' };
 
   const p = await sbFetch(
-    '/rest/v1/profiles?select=id,email,balance,role&id=eq.' +
+    '/rest/v1/profiles?select=id,email,balance,role,subscription_plan,subscription_expires_at&id=eq.' +
       encodeURIComponent(row.user_id) +
       '&limit=1'
   );
@@ -230,17 +244,27 @@ async function getServiceRate(serviceId) {
   );
   if (!found) return null;
   const rate = parseFloat(found.rate || found.price || found.harga || 0) || 0;
-  return { raw: found, rate, rate_markup: markupPrice(rate) };
+  return { raw: found, rate, rate_markup: markupPrice(rate, 0) };
 }
 
-function mapService(s) {
+async function getServiceRateForUser(serviceId, discountPct) {
+  const base = await getServiceRate(serviceId);
+  if (!base) return null;
+  return {
+    raw: base.raw,
+    rate: base.rate,
+    rate_markup: markupPrice(base.rate, discountPct)
+  };
+}
+
+function mapService(s, discountPct) {
   const rate = parseFloat(s.rate || s.price || s.harga || 0) || 0;
   return {
     service: parseInt(s.service || s.id || s.service_id, 10) || s.service || s.id,
     name: s.name || s.service_name || '',
     type: s.type || s.category || '',
     category: s.category || s.type || s.category_name || '',
-    rate: markupPrice(rate),
+    rate: markupPrice(rate, discountPct),
     min: parseInt(s.min, 10) || 0,
     max: parseInt(s.max, 10) || 0,
     refill: !!(s.refill === true || s.refill === 1 || s.refill === 'true')
@@ -309,18 +333,25 @@ module.exports = async function handler(req, res) {
     if (auth.error) return send(res, 401, { status: false, error: auth.error });
 
     const { user, keyRow } = auth;
+    // Diskon langganan 4% jika subscription aktif
+    const subDiscount = subDiscountFromProfile(user);
 
     if (action === 'balance') {
       const p = await sbFetch(
-        '/rest/v1/profiles?select=balance,email&id=eq.' + encodeURIComponent(user.id) + '&limit=1'
+        '/rest/v1/profiles?select=balance,email,subscription_plan,subscription_expires_at&id=eq.' +
+          encodeURIComponent(user.id) +
+          '&limit=1'
       );
       const row = Array.isArray(p.json) ? p.json[0] : null;
       const bal = Number(row && row.balance != null ? row.balance : user.balance) || 0;
+      const disc = subDiscountFromProfile(row || user);
       return send(res, 200, {
         status: true,
         balance: bal,
         currency: 'IDR',
-        email: (row && row.email) || user.email
+        email: (row && row.email) || user.email,
+        member_discount_pct: disc,
+        subscription_active: disc > 0
       });
     }
 
@@ -341,7 +372,12 @@ module.exports = async function handler(req, res) {
       }
       global.__fayuSvcCache = list;
       global.__fayuSvcCacheAt = Date.now();
-      return send(res, 200, { status: true, count: list.length, data: list.map(mapService) });
+      return send(res, 200, {
+        status: true,
+        count: list.length,
+        member_discount_pct: subDiscount,
+        data: list.map(function (s) { return mapService(s, subDiscount); })
+      });
     }
 
     if (action === 'add' || action === 'order') {
@@ -354,11 +390,11 @@ module.exports = async function handler(req, res) {
         return send(res, 400, { status: false, error: 'Param wajib: service, target, quantity' });
       }
 
-      const svc = await getServiceRate(service);
+      const svc = await getServiceRateForUser(service, subDiscount);
       if (!svc) return send(res, 400, { status: false, error: 'Service ID tidak ditemukan' });
 
       const unit = svc.rate;
-      const unitMarkup = svc.rate_markup;
+      const unitMarkup = svc.rate_markup; // sudah termasuk diskon member jika aktif
       const costProvider = Math.ceil((unit * quantity) / 1000);
       const priceUser = Math.ceil((unitMarkup * quantity) / 1000);
 
