@@ -5337,11 +5337,16 @@ window.loadDepositHistory = loadDepositHistory;
 window.resumeDepositQris = resumeDepositQris;
 window.cancelPendingDeposit = cancelPendingDeposit;
 
-async function openDepositDialog() {
+async function openDepositDialog(prefillAmount) {
   if (!currentUser) return;
   if (isProcessingDeposit) {
     Swal.fire({ title: '⏳ Tunggu', text: 'Ada deposit yang sedang diproses.', icon: 'info', confirmButtonColor: '#ffd700', background: '#1a0e2e', color: '#fff' });
     return;
+  }
+  // Langganan / nominal otomatis: langsung buat QRIS tanpa input
+  const autoAmt = Math.floor(Number(prefillAmount) || 0);
+  if (autoAmt >= 1000) {
+    return createDeposit(autoAmt, { skipConfirm: true });
   }
   const { value: amountInput } = await Swal.fire({
     title: '💵 Deposit Saldo',
@@ -5361,7 +5366,8 @@ async function openDepositDialog() {
   await createDeposit(parseInt(amountInput));
 }
 
-async function createDeposit(amount) {
+async function createDeposit(amount, opts) {
+  opts = opts || {};
   amount = Math.floor(Number(amount));
   if (!amount || amount < 1000) {
     return Swal.fire({ title: 'Minimal Rp1.000', icon: 'warning', background: '#1a0e2e', color: '#fff' });
@@ -5380,24 +5386,31 @@ async function createDeposit(amount) {
   const cashback = Math.floor(uniqueCode * 0.1);
   const totalPay = amount + adminFee + uniqueCode;
 
-  const conf = await Swal.fire({
-    title: 'Deposit QRIS (SyahPay)',
-    html: '<div style="text-align:left;font-size:13px;line-height:1.65">' +
-      '<div>Saldo masuk: <b>Rp ' + amount.toLocaleString('id-ID') + '</b></div>' +
-      '<div>Admin QRIS 1%: <b style="color:#fbbf24">Rp ' + adminFee.toLocaleString('id-ID') + '</b></div>' +
-      '<div>Kode unik: <b style="color:#67e8f9">+' + uniqueCode + '</b> <span style="color:#94a3b8;font-size:11px">(lock 3 jam WIB)</span></div>' +
-      '<div>Cashback 10% kode unik: <b style="color:#86efac">+Rp ' + cashback.toLocaleString('id-ID') + '</b></div>' +
-      '<div style="margin-top:8px;font-size:15px">Total bayar: <b style="color:#ffd700">Rp ' + totalPay.toLocaleString('id-ID') + '</b></div>' +
-      '<div style="margin-top:8px;font-size:11px;color:#94a3b8">QRIS di halaman ini (tanpa pindah ke SyahPay). Expired 30 menit.</div></div>',
-    icon: 'question',
-    showCancelButton: true,
-    confirmButtonText: 'Tampilkan QRIS',
-    cancelButtonText: 'Batal',
-    background: '#1a0e2e',
-    color: '#fff',
-    confirmButtonColor: '#22c55e'
-  });
-  if (!conf.isConfirmed) return;
+  if (!opts.skipConfirm) {
+    const conf = await Swal.fire({
+      title: 'Deposit QRIS (SyahPay)',
+      html: '<div style="text-align:left;font-size:13px;line-height:1.65">' +
+        '<div>Saldo masuk: <b>Rp ' + amount.toLocaleString('id-ID') + '</b></div>' +
+        '<div>Admin QRIS 1%: <b style="color:#fbbf24">Rp ' + adminFee.toLocaleString('id-ID') + '</b></div>' +
+        '<div>Kode unik: <b style="color:#67e8f9">+' + uniqueCode + '</b> <span style="color:#94a3b8;font-size:11px">(lock 3 jam WIB)</span></div>' +
+        '<div>Cashback 10% kode unik: <b style="color:#86efac">+Rp ' + cashback.toLocaleString('id-ID') + '</b></div>' +
+        '<div style="margin-top:8px;font-size:15px">Total bayar: <b style="color:#ffd700">Rp ' + totalPay.toLocaleString('id-ID') + '</b></div>' +
+        '<div style="margin-top:8px;font-size:11px;color:#94a3b8">QRIS di halaman ini (tanpa pindah ke SyahPay). Expired 30 menit.</div></div>',
+      icon: 'question',
+      showCancelButton: true,
+      confirmButtonText: 'Tampilkan QRIS',
+      cancelButtonText: 'Batal',
+      background: '#1a0e2e',
+      color: '#fff',
+      confirmButtonColor: '#22c55e'
+    });
+    if (!conf.isConfirmed) return;
+  }
+  // simpan meta langganan (jika ada)
+  if (opts.subPaymentId) {
+    window.__pendingSubPaymentId = opts.subPaymentId;
+    window.__pendingSubPlan = opts.subPlan || window.__pendingSubPlan;
+  }
 
   Swal.fire({ title: 'Membuat QRIS…', allowOutsideClick: false, didOpen: () => Swal.showLoading(), background: '#1a0e2e', color: '#fff' });
 
@@ -5556,10 +5569,39 @@ function startSyahpayDepositPoll(invoiceId, depositId, creditAmount, expiresAt, 
           if (stEl) { stEl.textContent = '✅ Pembayaran berhasil'; stEl.className = 'qris-status success'; }
         } catch (_) {}
         const totalCredit = Number(creditAmount || 0) + cashback;
+        // Langganan via QRIS: setelah deposit masuk, potong saldo untuk aktifkan plan
+        let subActivated = false;
+        try {
+          const subPayId = window.__pendingSubPaymentId || (sessionStorage.getItem('sub_qris_payment_id') || '');
+          const subPlan = window.__pendingSubPlan || null;
+          if (subPayId && subPlan && supabaseClient) {
+            // Debit harga langganan dari saldo yang baru masuk
+            const r = await supabaseClient.rpc('subscribe_with_balance', { p_plan: subPlan });
+            if (!r.error && r.data && r.data.success !== false) {
+              subActivated = true;
+              try {
+                await supabaseClient.rpc('subscribe_activate_after_qris', { p_payment_id: subPayId });
+              } catch (_) {}
+              window.__pendingSubPaymentId = null;
+              window.__pendingSubPlan = null;
+              try { sessionStorage.removeItem('sub_qris_payment_id'); } catch (_) {}
+              try { if (typeof loadSubscriptionStatus === 'function') loadSubscriptionStatus(); } catch (_) {}
+              try {
+                if (typeof fetchProfile === 'function' && currentUser) {
+                  const pr = await fetchProfile(currentUser.id);
+                  if (pr && typeof updateBalanceDisplay === 'function') updateBalanceDisplay(pr.balance || 0);
+                }
+              } catch (_) {}
+            }
+          }
+        } catch (e) { console.warn('activate sub', e); }
         Swal.fire({
-          title: 'Deposit berhasil',
-          html: 'Saldo +Rp ' + Number(creditAmount || 0).toLocaleString('id-ID') +
-            (cashback > 0 ? '<br>Cashback kode unik +Rp ' + cashback.toLocaleString('id-ID') : ''),
+          title: subActivated ? 'Langganan aktif' : 'Deposit berhasil',
+          html: subActivated
+            ? ('Pembayaran QRIS berhasil. Langganan & diskon 4% SMM sudah aktif.' +
+               (cashback > 0 ? '<br>Cashback kode unik +Rp ' + cashback.toLocaleString('id-ID') : ''))
+            : ('Saldo +Rp ' + Number(creditAmount || 0).toLocaleString('id-ID') +
+               (cashback > 0 ? '<br>Cashback kode unik +Rp ' + cashback.toLocaleString('id-ID') : '')),
           icon: 'success',
           background: '#1a0e2e',
           color: '#fff'
@@ -12546,52 +12588,24 @@ async function subscribePay(plan, method) {
     return;
   }
 
-  // QRIS: intent + arahkan ke alur deposit dengan nominal exact (user bayar via QRIS deposit, lalu owner/callback aktifkan)
-  // Praktis: buat intent, lalu buka deposit dengan amount fixed
+  // QRIS langganan: nominal otomatis → langsung tampilkan QRIS
   try {
+    Swal.fire({ title: 'Menyiapkan QRIS…', allowOutsideClick: false, didOpen: () => Swal.showLoading(), background: '#1a0e2e', color: '#fff' });
     const { data, error } = await supabaseClient.rpc('subscribe_create_qris_intent', { p_plan: plan });
     if (error) throw error;
     if (!data || data.success === false) throw new Error((data && data.message) || 'Gagal intent');
     const amount = Number(data.amount) || 0;
+    if (amount < 1000) throw new Error('Nominal langganan tidak valid');
     window.__pendingSubPaymentId = data.payment_id;
     window.__pendingSubPlan = plan;
-    await Swal.fire({
-      title: 'Bayar QRIS Langganan',
-      html: '<div style="text-align:left;font-size:13px;line-height:1.6">Nominal: <b>Rp ' + amount.toLocaleString('id-ID') + '</b><br>' +
-        '1) Deposit exact nominal ini via QRIS<br>2) Setelah lunas, tekan <b>Aktifkan Langganan</b></div>',
-      icon: 'info',
-      confirmButtonText: 'Lanjut Deposit QRIS',
-      background: '#1a0e2e',
-      color: '#fff'
+    try { sessionStorage.setItem('sub_qris_payment_id', String(data.payment_id || '')); } catch (_) {}
+    Swal.close();
+    // Langsung createDeposit tanpa input nominal / tanpa konfirmasi ekstra
+    await createDeposit(amount, {
+      skipConfirm: true,
+      subPaymentId: data.payment_id,
+      subPlan: plan
     });
-    // Reuse deposit dialog if exists — set amount hint
-    if (typeof openDepositDialog === 'function') {
-      try {
-        // Soft: user enters same amount
-        sessionStorage.setItem('sub_qris_amount', String(amount));
-        sessionStorage.setItem('sub_qris_payment_id', String(data.payment_id || ''));
-      } catch (_) {}
-      openDepositDialog();
-    }
-    // Button to activate after pay
-    setTimeout(async () => {
-      const act = await Swal.fire({
-        title: 'Sudah bayar QRIS?',
-        text: 'Jika deposit langganan sudah berhasil, aktifkan di sini.',
-        showCancelButton: true,
-        confirmButtonText: 'Aktifkan Langganan',
-        cancelButtonText: 'Nanti',
-        background: '#1a0e2e',
-        color: '#fff'
-      });
-      if (act.isConfirmed && data.payment_id) {
-        const r = await supabaseClient.rpc('subscribe_activate_after_qris', { p_payment_id: data.payment_id });
-        if (r.error) throw r.error;
-        if (r.data && r.data.success === false) throw new Error(r.data.message);
-        Swal.fire({ title: 'Langganan aktif', icon: 'success', background: '#1a0e2e', color: '#fff' });
-        loadSubscriptionStatus();
-      }
-    }, 800);
   } catch (e) {
     Swal.fire({ title: 'Gagal QRIS', text: e.message || String(e), icon: 'error', background: '#1a0e2e', color: '#fff' });
   }
