@@ -378,15 +378,15 @@
     <div class="auth-stat-card count">
       <div class="as-icon">📦</div>
       <div class="as-value" id="authStatTxCount">—</div>
-      <div class="as-label">Jumlah Order<br>Bulan Berjalan</div>
+      <div class="as-label">Jumlah Order<br><span style="color:#a78bfa">Bulan Berjalan</span></div>
     </div>
     <div class="auth-stat-card tx">
       <div class="as-icon">💳</div>
       <div class="as-value" id="authStatTx">—</div>
-      <div class="as-label">Total Omzet Order<br>Bulan Berjalan</div>
+      <div class="as-label">Total Omzet Order<br><span style="color:#a78bfa">Bulan Berjalan</span></div>
     </div>
   </div>
-  <div class="auth-stats-note" id="authStatsNote">Ringkasan publik Shine Shop (realtime): total member, order bulan ini, dan omzet. Update otomatis saat ada perubahan.</div>
+  <div class="auth-stats-note" id="authStatsNote">Ringkasan publik Shine Shop (realtime). Periode order & omzet: <span id="authStatsPeriod">—</span></div>
   <a href="/docs/api.html" class="docs-link">
     <span>Dokumentasi Api</span>
     <span>Buka →</span>
@@ -551,19 +551,62 @@ function formatAuthStatNumber(n) {
   const x = Number(n) || 0;
   return x.toLocaleString('id-ID');
 }
-function applyAuthStats(users, count, total) {
+function getWibMonthPeriodLabel(rpcStart, rpcEnd) {
+  // Periode bulan berjalan dalam WIB (Asia/Jakarta)
+  try {
+    const fmt = new Intl.DateTimeFormat('id-ID', {
+      timeZone: 'Asia/Jakarta', day: 'numeric', month: 'long', year: 'numeric'
+    });
+    if (rpcStart && rpcEnd) {
+      const a = fmt.format(new Date(rpcStart));
+      // month_end dari RPC biasanya exclusive (awal bulan berikutnya UTC) — tampilkan hari terakhir bulan WIB
+      const end = new Date(rpcEnd);
+      end.setUTCHours(end.getUTCHours() - 1); // mundur sedikit agar masuk bulan sebelumnya
+      const b = fmt.format(end);
+      return a + ' – ' + b;
+    }
+  } catch (_) {}
+  // fallback: hitung dari "sekarang" WIB
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Jakarta', year: 'numeric', month: 'numeric', day: 'numeric'
+    }).formatToParts(new Date());
+    const y = Number(parts.find(p => p.type === 'year').value);
+    const m = Number(parts.find(p => p.type === 'month').value); // 1-12
+    const start = new Date(Date.UTC(y, m - 1, 1, 0, 0, 0));
+    const end = new Date(Date.UTC(y, m, 0, 0, 0, 0)); // hari terakhir bulan
+    const fmt = new Intl.DateTimeFormat('id-ID', {
+      timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric'
+    });
+    // Karena kita pakai tanggal kalender, format UTC date components as calendar labels
+    const fmtId = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+    // bangun label manual dari y-m
+    const monthNames = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+    const lastDay = new Date(y, m, 0).getDate();
+    return '1 ' + monthNames[m - 1] + ' ' + y + ' – ' + lastDay + ' ' + monthNames[m - 1] + ' ' + y;
+  } catch (_) {
+    return 'Bulan berjalan (WIB)';
+  }
+}
+
+function applyAuthStats(users, count, total, periodStart, periodEnd) {
   const usersEl = document.getElementById('authStatUsers');
   const txCountEl = document.getElementById('authStatTxCount');
   const txEl = document.getElementById('authStatTx') || document.getElementById('authStatTxTotal');
   const noteEl = document.getElementById('authStatsNote');
+  const periodEl = document.getElementById('authStatsPeriod');
   if (users != null && usersEl) usersEl.textContent = formatAuthStatNumber(users);
   if (count != null && txCountEl) txCountEl.textContent = formatAuthStatNumber(count);
   if (total != null && txEl) txEl.textContent = 'Rp ' + formatAuthStatNumber(Math.round(Number(total) || 0));
+  const periodLabel = getWibMonthPeriodLabel(periodStart, periodEnd);
+  if (periodEl) periodEl.textContent = periodLabel;
   if (noteEl) {
     const nowStr = new Date().toLocaleString('id-ID', {
       timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
     });
-    noteEl.innerHTML = '<span style="color:#22c55e;font-weight:800;">● LIVE</span> · update ' + nowStr + ' WIB';
+    noteEl.innerHTML =
+      '<span style="color:#22c55e;font-weight:800;">● LIVE</span> · update ' + nowStr + ' WIB' +
+      '<br><span style="color:#c4b5fd;">Periode order & omzet: <b style="color:#fff;">' + periodLabel + '</b> (WIB)</span>';
   }
 }
 let _authStatsChannel = null;
@@ -592,8 +635,10 @@ async function loadPublicStats() {
         const users = row.total_users ?? row.users ?? row.user_count;
         const count = row.month_tx_count ?? row.tx_count ?? row.order_count ?? row.count;
         const total = row.month_tx_total ?? row.total_tx ?? row.tx_total ?? row.month_total;
+        const pStart = row.month_start || row.period_start || null;
+        const pEnd = row.month_end || row.period_end || null;
         if (users != null || count != null || total != null) {
-          applyAuthStats(users, count, total);
+          applyAuthStats(users, count, total, pStart, pEnd);
           startAuthPublicStatsRealtime();
           return;
         }
@@ -620,7 +665,7 @@ async function loadPublicStats() {
         total = rows.reduce((s, r) => s + (Number(r.total_payment) || 0), 0);
       }
     } catch (_) {}
-    applyAuthStats(users, count, total);
+    applyAuthStats(users, count, total, null, null);
     startAuthPublicStatsRealtime();
   } catch (e) {
     console.warn('auth stats fallback', e);
