@@ -378,15 +378,15 @@
     <div class="auth-stat-card count">
       <div class="as-icon">📦</div>
       <div class="as-value" id="authStatTxCount">—</div>
-      <div class="as-label">Jumlah Order<br><span style="color:#a78bfa">Bulan Berjalan</span></div>
+      <div class="as-label">Jumlah Order<br><span style="color:#a78bfa">Tahun Berjalan</span></div>
     </div>
     <div class="auth-stat-card tx">
       <div class="as-icon">💳</div>
       <div class="as-value" id="authStatTx">—</div>
-      <div class="as-label">Total Omzet Order<br><span style="color:#a78bfa">Bulan Berjalan</span></div>
+      <div class="as-label">Total Omzet Order<br><span style="color:#a78bfa">Tahun Berjalan</span></div>
     </div>
   </div>
-  <div class="auth-stats-note" id="authStatsNote">Ringkasan publik Shine Shop (realtime). Periode order & omzet: <span id="authStatsPeriod">—</span></div>
+  <div class="auth-stats-note" id="authStatsNote">Ringkasan publik Shine Shop (realtime). Periode order & omzet (tahun): <span id="authStatsPeriod">—</span></div>
   <a href="/docs/api.html" class="docs-link">
     <span>Dokumentasi Api</span>
     <span>Buka →</span>
@@ -552,40 +552,22 @@ function formatAuthStatNumber(n) {
   return x.toLocaleString('id-ID');
 }
 function getWibMonthPeriodLabel(rpcStart, rpcEnd) {
-  // Periode bulan berjalan dalam WIB (Asia/Jakarta)
-  try {
-    const fmt = new Intl.DateTimeFormat('id-ID', {
-      timeZone: 'Asia/Jakarta', day: 'numeric', month: 'long', year: 'numeric'
-    });
-    if (rpcStart && rpcEnd) {
-      const a = fmt.format(new Date(rpcStart));
-      // month_end dari RPC biasanya exclusive (awal bulan berikutnya UTC) — tampilkan hari terakhir bulan WIB
-      const end = new Date(rpcEnd);
-      end.setUTCHours(end.getUTCHours() - 1); // mundur sedikit agar masuk bulan sebelumnya
-      const b = fmt.format(end);
-      return a + ' – ' + b;
-    }
-  } catch (_) {}
-  // fallback: hitung dari "sekarang" WIB
+  // Periode TAHUN berjalan (WIB)
   try {
     const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'Asia/Jakarta', year: 'numeric', month: 'numeric', day: 'numeric'
+      timeZone: 'Asia/Jakarta', year: 'numeric'
     }).formatToParts(new Date());
-    const y = Number(parts.find(p => p.type === 'year').value);
-    const m = Number(parts.find(p => p.type === 'month').value); // 1-12
-    const start = new Date(Date.UTC(y, m - 1, 1, 0, 0, 0));
-    const end = new Date(Date.UTC(y, m, 0, 0, 0, 0)); // hari terakhir bulan
-    const fmt = new Intl.DateTimeFormat('id-ID', {
-      timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric'
-    });
-    // Karena kita pakai tanggal kalender, format UTC date components as calendar labels
-    const fmtId = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
-    // bangun label manual dari y-m
-    const monthNames = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
-    const lastDay = new Date(y, m, 0).getDate();
-    return '1 ' + monthNames[m - 1] + ' ' + y + ' – ' + lastDay + ' ' + monthNames[m - 1] + ' ' + y;
+    const y = Number((parts.find(p => p.type === 'year') || {}).value) || new Date().getFullYear();
+    if (rpcStart && rpcEnd) {
+      try {
+        const ys = new Date(rpcStart).toLocaleString('en-US', { timeZone: 'Asia/Jakarta', year: 'numeric' });
+        return '1 Januari ' + ys + ' – 31 Desember ' + ys;
+      } catch (_) {}
+    }
+    return '1 Januari ' + y + ' – 31 Desember ' + y;
   } catch (_) {
-    return 'Bulan berjalan (WIB)';
+    const y = new Date().getFullYear();
+    return '1 Januari ' + y + ' – 31 Desember ' + y;
   }
 }
 
@@ -606,7 +588,7 @@ function applyAuthStats(users, count, total, periodStart, periodEnd) {
     });
     noteEl.innerHTML =
       '<span style="color:#22c55e;font-weight:800;">● LIVE</span> · update ' + nowStr + ' WIB' +
-      '<br><span style="color:#c4b5fd;">Periode order & omzet: <b style="color:#fff;">' + periodLabel + '</b> (WIB)</span>';
+      '<br><span style="color:#c4b5fd;">Periode order & omzet (tahun): <b style="color:#fff;">' + periodLabel + '</b> (WIB)</span>';
   }
 }
 let _authStatsChannel = null;
