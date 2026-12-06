@@ -1462,8 +1462,6 @@ window.__SHINE_HOME_URL__ = '/home/';
         <button class="auth-submit" style="background:linear-gradient(135deg,#1a0e2e,#00c6ff);margin-top:8px;padding:10px;font-size:11.5px;width:100%;" onclick="loadUserMissions()">🔄 Refresh Misi</button>
       </div>
       <div class="section"><div class="section-title">🔗 Referral<div class="line"></div></div><div class="status-box"><div class="status-icon">📌</div><div id="status-ref">Memeriksa...</div></div></div>
-      <div class="section">
-        
       <div class="section" id="homeReferralSection">
         <div class="section-title">🔗 Kode Referral Saya<div class="line"></div></div>
         <div class="referral-card" style="background:linear-gradient(135deg,rgba(179,136,255,0.08),rgba(139,92,246,0.04));border:1.5px solid rgba(179,136,255,0.25);border-radius:16px;padding:14px;margin-bottom:14px;">
@@ -2373,6 +2371,108 @@ if (urlRef) {
 }
 const storedRef = getStoredReferral();
 
+/* ===== Referral 1% + Device Fingerprint ===== */
+function getDeviceFingerprint() {
+  try {
+    const raw = [
+      navigator.userAgent || '',
+      navigator.language || '',
+      screen.width + 'x' + screen.height + 'x' + (screen.colorDepth || ''),
+      Intl.DateTimeFormat().resolvedOptions().timeZone || '',
+      navigator.hardwareConcurrency || '',
+      navigator.platform || '',
+      (navigator.maxTouchPoints || 0)
+    ].join('|');
+    // djb2 hash
+    let h = 5381;
+    for (let i = 0; i < raw.length; i++) h = ((h << 5) + h) + raw.charCodeAt(i);
+    const hex = (h >>> 0).toString(16);
+    let stored = '';
+    try { stored = localStorage.getItem('shine_fp') || ''; } catch (_) {}
+    if (!stored) {
+      stored = 'fp_' + hex + '_' + Math.random().toString(36).slice(2, 10);
+      try { localStorage.setItem('shine_fp', stored); } catch (_) {}
+    }
+    return stored;
+  } catch (_) {
+    return 'fp_unknown';
+  }
+}
+
+async function registerMyDeviceFingerprint() {
+  if (!supabaseClient || !currentUser) return;
+  try {
+    const fp = getDeviceFingerprint();
+    await supabaseClient.rpc('register_device_fingerprint', {
+      p_fingerprint: fp,
+      p_user_agent: navigator.userAgent || ''
+    });
+  } catch (e) { console.warn('fp register', e); }
+}
+
+async function loadReferralBonusStatus() {
+  const pendingEl = document.getElementById('referralBonusPending');
+  const claimedEl = document.getElementById('referralBonusClaimed');
+  const dlEl = document.getElementById('referralDownlines');
+  try {
+    if (!supabaseClient || !currentUser) return;
+    const { data, error } = await supabaseClient.rpc('get_my_referral_bonus_status');
+    if (error) { console.warn('ref bonus rpc', error.message || error); return; }
+    if (!data || data.success === false) return;
+    if (pendingEl) pendingEl.textContent = 'Rp ' + Number(data.pending_bonus || 0).toLocaleString('id-ID');
+    if (claimedEl) claimedEl.textContent = 'Rp ' + Number(data.claimed_bonus || 0).toLocaleString('id-ID');
+    if (dlEl) dlEl.textContent = String(data.downlines || 0);
+    const hp = document.getElementById('homeReferralBonusPending');
+    const hc = document.getElementById('homeReferralBonusClaimed');
+    const hd = document.getElementById('homeReferralDownlines');
+    if (hp) hp.textContent = 'Rp ' + Number(data.pending_bonus || 0).toLocaleString('id-ID');
+    if (hc) hc.textContent = 'Rp ' + Number(data.claimed_bonus || 0).toLocaleString('id-ID');
+    if (hd) hd.textContent = String(data.downlines || 0);
+    if (data.my_code) {
+      window._myReferralCode = data.my_code;
+      const el = document.getElementById('myReferralCodeDisplay');
+      if (el) { el.textContent = data.my_code; el.style.color = '#b388ff'; }
+      const hel = document.getElementById('homeReferralCodeDisplay');
+      if (hel) { hel.textContent = data.my_code; hel.style.color = '#c4b5fd'; }
+      const hbtn = document.getElementById('btnHomeReferralAction');
+      if (hbtn) hbtn.innerHTML = '🔒 Lihat Kode';
+    } else {
+      const hel = document.getElementById('homeReferralCodeDisplay');
+      if (hel) { hel.textContent = 'Belum dibuat'; hel.style.color = '#94a3b8'; }
+    }
+  } catch (e) {
+    console.warn('ref bonus status', e);
+  }
+}
+
+async function claimReferralDepositBonus() {
+  if (!currentUser) return;
+  try {
+    if (window.Swal) Swal.fire({ title: 'Mengklaim...', allowOutsideClick: false, didOpen: () => Swal.showLoading(), background: '#1a0e2e', color: '#fff' });
+    const { data, error } = await supabaseClient.rpc('claim_referral_deposit_bonus');
+    if (error) throw error;
+    if (!data || data.success === false) throw new Error((data && data.message) || 'Gagal klaim');
+    Swal.fire({
+      title: 'Berhasil diklaim',
+      html: 'Bonus <b>Rp ' + Number(data.amount || 0).toLocaleString('id-ID') + '</b> masuk ke saldo.<br>(' + (data.count || 0) + ' transaksi)',
+      icon: 'success', background: '#1a0e2e', color: '#fff'
+    });
+    try { if (typeof refreshBalance === 'function') refreshBalance(); } catch (_) {}
+    try { if (typeof fetchProfile === 'function') { const pr = await fetchProfile(currentUser.id); if (pr && typeof updateBalanceDisplay === 'function') updateBalanceDisplay(pr.balance || 0); } } catch (_) {}
+    loadReferralBonusStatus();
+  } catch (e) {
+    Swal.fire({ title: 'Gagal', text: e.message || String(e), icon: 'error', background: '#1a0e2e', color: '#fff' });
+  }
+}
+window.claimReferralDepositBonus = claimReferralDepositBonus;
+window.loadReferralBonusStatus = loadReferralBonusStatus;
+window.getDeviceFingerprint = getDeviceFingerprint;
+window.registerMyDeviceFingerprint = registerMyDeviceFingerprint;
+
+
+
+
+
 function initSignupReferralField() {
   const input = document.getElementById('signupReferralCode');
   const hint = document.getElementById('signupReferralHint');
@@ -2656,7 +2756,7 @@ function switchPage(pageName) {
   if (pageName === 'profile') {
     const wdSaldo = document.getElementById('wdSaldoValue');
     if (wdSaldo && currentProfile) wdSaldo.textContent = 'Rp ' + (parseFloat(currentProfile.balance) || 0).toLocaleString('id-ID');
-    loadMyReferralCode(); try { registerMyDeviceFingerprint(); } catch(_){}
+    try { if (typeof loadMyReferralCode === 'function') loadMyReferralCode(); } catch(_){} try { if (typeof registerMyDeviceFingerprint === 'function') registerMyDeviceFingerprint(); } catch(_){}
     setTimeout(() => loadMyDownlines(), 600);
     if (isAdminOrOwner) loadReferralPercentage();
   }
@@ -7197,11 +7297,13 @@ async function loadMyDownlines() {
 }
 
 async function loadMyReferralCode() {
-  try { loadReferralBonusStatus(); } catch (_) {}
+  try { if (typeof loadReferralBonusStatus === 'function') loadReferralBonusStatus(); } catch (_) {}
   const el = document.getElementById('myReferralCodeDisplay');
+  const hel = document.getElementById('homeReferralCodeDisplay');
   const btn = document.getElementById('btnReferralAction');
+  const hbtn = document.getElementById('btnHomeReferralAction');
   const copyBtn = document.getElementById('btnCopyReferralLink');
-  if (!el || !currentUser) return;
+  if (!currentUser) return;
   try {
     const { data, error } = await supabaseClient
       .from('referral_codes')
@@ -7210,38 +7312,37 @@ async function loadMyReferralCode() {
       .maybeSingle();
     if (error) throw error;
     if (data && data.code) {
-      el.textContent = data.code;
-      el.style.color = '#b388ff';
-      const hel = document.getElementById('homeReferralCodeDisplay');
-      if (hel) { hel.textContent = data.code; hel.style.color = '#c4b5fd'; }
       window._myReferralCode = data.code;
+      if (el) { el.textContent = data.code; el.style.color = '#b388ff'; }
+      if (hel) { hel.textContent = data.code; hel.style.color = '#c4b5fd'; }
       if (btn) {
         btn.innerHTML = '🔒 Lihat Kode Referral (Terkunci)';
         btn.style.background = 'linear-gradient(135deg,#6b4a7a,#4a3358)';
       }
+      if (hbtn) hbtn.innerHTML = '🔒 Lihat Kode';
       if (copyBtn) {
         copyBtn.style.display = 'flex';
         copyBtn.innerHTML = '📋 Salin Link Referral';
       }
     } else {
-      el.textContent = 'Belum dibuat';
-      el.style.color = '#94a3b8';
-      const hel2 = document.getElementById('homeReferralCodeDisplay');
-      if (hel2) { hel2.textContent = 'Belum dibuat'; hel2.style.color = '#94a3b8'; }
       window._myReferralCode = null;
+      if (el) { el.textContent = 'Belum dibuat'; el.style.color = '#94a3b8'; }
+      if (hel) { hel.textContent = 'Belum dibuat'; hel.style.color = '#94a3b8'; }
       if (btn) {
         btn.innerHTML = '✨ Buat Kode Referral (Sekali)';
         btn.style.background = 'linear-gradient(135deg,#b388ff,#8b5cf6)';
       }
+      if (hbtn) hbtn.innerHTML = '✨ Buat / Lihat Kode';
       if (copyBtn) copyBtn.style.display = 'none';
     }
   } catch (err) {
-    el.textContent = '—';
     window._myReferralCode = null;
+    if (el) el.textContent = '—';
+    if (hel) hel.textContent = '—';
     if (copyBtn) copyBtn.style.display = 'none';
-    console.warn('loadMyReferralCode:', err.message);
+    console.warn('loadMyReferralCode:', err && err.message);
   }
-  try { loadMyDownlines(); } catch (e) {}
+  try { if (typeof loadMyDownlines === 'function') loadMyDownlines(); } catch (e) {}
 }
 
 async function openSetReferralDialog() {
@@ -12850,104 +12951,13 @@ async function revokeSmmApiKey(id) {
 }
 
 
-/* ===== Referral 1% + Device Fingerprint ===== */
-function getDeviceFingerprint() {
-  try {
-    const raw = [
-      navigator.userAgent || '',
-      navigator.language || '',
-      screen.width + 'x' + screen.height + 'x' + (screen.colorDepth || ''),
-      Intl.DateTimeFormat().resolvedOptions().timeZone || '',
-      navigator.hardwareConcurrency || '',
-      navigator.platform || '',
-      (navigator.maxTouchPoints || 0)
-    ].join('|');
-    // djb2 hash
-    let h = 5381;
-    for (let i = 0; i < raw.length; i++) h = ((h << 5) + h) + raw.charCodeAt(i);
-    const hex = (h >>> 0).toString(16);
-    let stored = '';
-    try { stored = localStorage.getItem('shine_fp') || ''; } catch (_) {}
-    if (!stored) {
-      stored = 'fp_' + hex + '_' + Math.random().toString(36).slice(2, 10);
-      try { localStorage.setItem('shine_fp', stored); } catch (_) {}
-    }
-    return stored;
-  } catch (_) {
-    return 'fp_unknown';
-  }
-}
-
-async function registerMyDeviceFingerprint() {
-  if (!supabaseClient || !currentUser) return;
-  try {
-    const fp = getDeviceFingerprint();
-    await supabaseClient.rpc('register_device_fingerprint', {
-      p_fingerprint: fp,
-      p_user_agent: navigator.userAgent || ''
-    });
-  } catch (e) { console.warn('fp register', e); }
-}
-
-async function loadReferralBonusStatus() {
-  const pendingEl = document.getElementById('referralBonusPending');
-  const claimedEl = document.getElementById('referralBonusClaimed');
-  const dlEl = document.getElementById('referralDownlines');
-  if (!supabaseClient || !currentUser) return;
-  try {
-    const { data, error } = await supabaseClient.rpc('get_my_referral_bonus_status');
-    if (error) throw error;
-    if (!data || data.success === false) return;
-    if (pendingEl) pendingEl.textContent = 'Rp ' + Number(data.pending_bonus || 0).toLocaleString('id-ID');
-    if (claimedEl) claimedEl.textContent = 'Rp ' + Number(data.claimed_bonus || 0).toLocaleString('id-ID');
-    if (dlEl) dlEl.textContent = String(data.downlines || 0);
-    const hp = document.getElementById('homeReferralBonusPending');
-    const hc = document.getElementById('homeReferralBonusClaimed');
-    const hd = document.getElementById('homeReferralDownlines');
-    if (hp) hp.textContent = 'Rp ' + Number(data.pending_bonus || 0).toLocaleString('id-ID');
-    if (hc) hc.textContent = 'Rp ' + Number(data.claimed_bonus || 0).toLocaleString('id-ID');
-    if (hd) hd.textContent = String(data.downlines || 0);
-    if (data.my_code) {
-      window._myReferralCode = data.my_code;
-      const el = document.getElementById('myReferralCodeDisplay');
-      if (el) { el.textContent = data.my_code; el.style.color = '#b388ff'; }
-      const hel = document.getElementById('homeReferralCodeDisplay');
-      if (hel) { hel.textContent = data.my_code; hel.style.color = '#c4b5fd'; }
-      const hbtn = document.getElementById('btnHomeReferralAction');
-      if (hbtn) hbtn.innerHTML = '🔒 Lihat Kode';
-    } else {
-      const hel = document.getElementById('homeReferralCodeDisplay');
-      if (hel) { hel.textContent = 'Belum dibuat'; hel.style.color = '#94a3b8'; }
-    }
-  } catch (e) {
-    console.warn('ref bonus status', e);
-  }
-}
-
-async function claimReferralDepositBonus() {
-  if (!currentUser) return;
-  try {
-    Swal.fire({ title: 'Mengklaim…', allowOutsideClick: false, didOpen: () => Swal.showLoading(), background: '#1a0e2e', color: '#fff' });
-    const { data, error } = await supabaseClient.rpc('claim_referral_deposit_bonus');
-    if (error) throw error;
-    if (!data || data.success === false) throw new Error((data && data.message) || 'Gagal klaim');
-    Swal.fire({
-      title: 'Berhasil diklaim',
-      html: 'Bonus <b>Rp ' + Number(data.amount || 0).toLocaleString('id-ID') + '</b> masuk ke saldo.<br>(' + (data.count || 0) + ' transaksi)',
-      icon: 'success', background: '#1a0e2e', color: '#fff'
-    });
-    try { if (typeof refreshBalance === 'function') refreshBalance(); } catch (_) {}
-    try { if (typeof fetchProfile === 'function') { const pr = await fetchProfile(currentUser.id); if (pr && typeof updateBalanceDisplay === 'function') updateBalanceDisplay(pr.balance || 0); } } catch (_) {}
-    loadReferralBonusStatus();
-  } catch (e) {
-    Swal.fire({ title: 'Gagal', text: e.message || String(e), icon: 'error', background: '#1a0e2e', color: '#fff' });
-  }
-}
-window.claimReferralDepositBonus = claimReferralDepositBonus;
-window.loadReferralBonusStatus = loadReferralBonusStatus;
-window.getDeviceFingerprint = getDeviceFingerprint;
-
-
+try {
+  window.openSetReferralDialog = openSetReferralDialog;
+  window.copyReferralLink = copyReferralLink;
+  window.loadMyReferralCode = loadMyReferralCode;
+  window.claimReferralDepositBonus = claimReferralDepositBonus;
+  window.loadReferralBonusStatus = loadReferralBonusStatus;
+} catch (e) { console.warn('ref exports', e); }
 window.loadSmmApiKeys = loadSmmApiKeys;
 window.generateSmmApiKey = generateSmmApiKey;
 window.copySmmApiKey = copySmmApiKey;
