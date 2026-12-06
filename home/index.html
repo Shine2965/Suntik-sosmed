@@ -1593,10 +1593,20 @@ window.__SHINE_HOME_URL__ = '/home/';
         <div class="section-title">🔗 Kode Referral Saya<div class="line"></div></div>
         <div class="withdraw-card" style="background:linear-gradient(135deg,rgba(179,136,255,0.08),rgba(139,92,246,0.04));border-color:rgba(179,136,255,0.25);">
           <div class="wc-title" style="color:#b388ff;">🎁 Kode Referral Anda</div>
-          <div class="wc-subtitle">Kode ini bisa dibagikan ke teman. Jika mereka daftar dengan kode Anda dan deposit, Anda dapat <b>10% dari kode unik</b> deposit mereka (maks unik 200). <b style="color:#facc15;">Kode hanya bisa dibuat sekali & tidak bisa diubah.</b></div>
+          <div class="wc-subtitle">Bagikan kode ini ke teman. Jika mereka daftar pakai kode Anda lalu <b>deposit</b>, Anda dapat <b style="color:#ffd700;">1% dari nominal deposit</b> mereka (bisa diklaim ke saldo). <b style="color:#facc15;">Kode hanya sekali & tidak bisa diubah.</b> Anti alt: 1 device fingerprint = 1 akun referral.</div>
           <div id="myReferralCodeDisplay" style="margin-bottom:10px;padding:10px;background:rgba(0,0,0,0.2);border-radius:10px;font-family:'Courier New',monospace;font-size:14px;font-weight:800;color:#b388ff;word-break:break-all;text-align:center;">Memuat...</div>
           <button class="withdraw-btn" id="btnReferralAction" style="background:linear-gradient(135deg,#b388ff,#8b5cf6);" onclick="openSetReferralDialog()">✨ Buat Kode Referral</button>
           <button class="withdraw-btn" id="btnCopyReferralLink" style="display:none;margin-top:8px;background:linear-gradient(135deg,#00c6ff,#0072ff);box-shadow:0 4px 15px rgba(0,114,255,0.35);" onclick="copyReferralLink()">📋 Salin Link Referral</button>
+          <div id="referralBonusBox" style="margin-top:12px;padding:12px;border-radius:12px;background:rgba(250,204,21,0.08);border:1px solid rgba(250,204,21,0.25);">
+            <div style="font-size:11px;font-weight:800;color:#facc15;margin-bottom:6px;">💰 Bonus Referral (1% deposit downline)</div>
+            <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;color:#e2e8f0;">
+              <div>Bisa diklaim: <b id="referralBonusPending" style="color:#ffd700;">Rp 0</b></div>
+              <div>Sudah diklaim: <b id="referralBonusClaimed" style="color:#86efac;">Rp 0</b></div>
+              <div>Downline: <b id="referralDownlines">0</b></div>
+            </div>
+            <button type="button" class="balance-btn deposit" style="width:100%;margin-top:10px;" onclick="claimReferralDepositBonus()">🎁 Klaim Bonus ke Saldo</button>
+            <div style="font-size:10px;color:#94a3b8;margin-top:6px;line-height:1.4;">Bonus masuk setelah downline deposit sukses. Klaim memindahkan ke saldo utama.</div>
+          </div>
           <div style="margin-top:10px;padding:10px;background:rgba(0,0,0,0.2);border-radius:10px;font-size:10.5px;color:#94a3b8;line-height:1.5;">
             <b style="color:#b388ff;">ℹ️ Info:</b> Kode referral tidak bisa digunakan di akun sendiri. Bonus diberikan saat user yang mendaftar dengan kode Anda melakukan deposit sukses.
           </div>
@@ -2619,7 +2629,7 @@ function switchPage(pageName) {
   if (pageName === 'profile') {
     const wdSaldo = document.getElementById('wdSaldoValue');
     if (wdSaldo && currentProfile) wdSaldo.textContent = 'Rp ' + (parseFloat(currentProfile.balance) || 0).toLocaleString('id-ID');
-    loadMyReferralCode();
+    loadMyReferralCode(); try { registerMyDeviceFingerprint(); } catch(_){}
     setTimeout(() => loadMyDownlines(), 600);
     if (isAdminOrOwner) loadReferralPercentage();
   }
@@ -5569,6 +5579,13 @@ function startSyahpayDepositPoll(invoiceId, depositId, creditAmount, expiresAt, 
           if (stEl) { stEl.textContent = '✅ Pembayaran berhasil'; stEl.className = 'qris-status success'; }
         } catch (_) {}
         const totalCredit = Number(creditAmount || 0) + cashback;
+        try {
+          if (depositId) {
+            await supabaseClient.rpc('accrue_referral_deposit_bonus', { p_deposit_id: depositId });
+            try { loadReferralBonusStatus(); } catch (_) {}
+          }
+        } catch (e) { console.warn('accrue ref bonus', e); }
+
         // Langganan via QRIS: setelah deposit masuk, potong saldo untuk aktifkan plan
         let subActivated = false;
         try {
@@ -7153,6 +7170,7 @@ async function loadMyDownlines() {
 }
 
 async function loadMyReferralCode() {
+  try { loadReferralBonusStatus(); } catch (_) {}
   const el = document.getElementById('myReferralCodeDisplay');
   const btn = document.getElementById('btnReferralAction');
   const copyBtn = document.getElementById('btnCopyReferralLink');
@@ -12799,6 +12817,92 @@ async function revokeSmmApiKey(id) {
     Swal.fire({ title: 'Gagal', text: e.message, icon: 'error', background: '#1a0e2e', color: '#fff' });
   }
 }
+
+
+/* ===== Referral 1% + Device Fingerprint ===== */
+function getDeviceFingerprint() {
+  try {
+    const raw = [
+      navigator.userAgent || '',
+      navigator.language || '',
+      screen.width + 'x' + screen.height + 'x' + (screen.colorDepth || ''),
+      Intl.DateTimeFormat().resolvedOptions().timeZone || '',
+      navigator.hardwareConcurrency || '',
+      navigator.platform || '',
+      (navigator.maxTouchPoints || 0)
+    ].join('|');
+    // djb2 hash
+    let h = 5381;
+    for (let i = 0; i < raw.length; i++) h = ((h << 5) + h) + raw.charCodeAt(i);
+    const hex = (h >>> 0).toString(16);
+    let stored = '';
+    try { stored = localStorage.getItem('shine_fp') || ''; } catch (_) {}
+    if (!stored) {
+      stored = 'fp_' + hex + '_' + Math.random().toString(36).slice(2, 10);
+      try { localStorage.setItem('shine_fp', stored); } catch (_) {}
+    }
+    return stored;
+  } catch (_) {
+    return 'fp_unknown';
+  }
+}
+
+async function registerMyDeviceFingerprint() {
+  if (!supabaseClient || !currentUser) return;
+  try {
+    const fp = getDeviceFingerprint();
+    await supabaseClient.rpc('register_device_fingerprint', {
+      p_fingerprint: fp,
+      p_user_agent: navigator.userAgent || ''
+    });
+  } catch (e) { console.warn('fp register', e); }
+}
+
+async function loadReferralBonusStatus() {
+  const pendingEl = document.getElementById('referralBonusPending');
+  const claimedEl = document.getElementById('referralBonusClaimed');
+  const dlEl = document.getElementById('referralDownlines');
+  if (!supabaseClient || !currentUser) return;
+  try {
+    const { data, error } = await supabaseClient.rpc('get_my_referral_bonus_status');
+    if (error) throw error;
+    if (!data || data.success === false) return;
+    if (pendingEl) pendingEl.textContent = 'Rp ' + Number(data.pending_bonus || 0).toLocaleString('id-ID');
+    if (claimedEl) claimedEl.textContent = 'Rp ' + Number(data.claimed_bonus || 0).toLocaleString('id-ID');
+    if (dlEl) dlEl.textContent = String(data.downlines || 0);
+    if (data.my_code) {
+      window._myReferralCode = data.my_code;
+      const el = document.getElementById('myReferralCodeDisplay');
+      if (el) { el.textContent = data.my_code; el.style.color = '#b388ff'; }
+    }
+  } catch (e) {
+    console.warn('ref bonus status', e);
+  }
+}
+
+async function claimReferralDepositBonus() {
+  if (!currentUser) return;
+  try {
+    Swal.fire({ title: 'Mengklaim…', allowOutsideClick: false, didOpen: () => Swal.showLoading(), background: '#1a0e2e', color: '#fff' });
+    const { data, error } = await supabaseClient.rpc('claim_referral_deposit_bonus');
+    if (error) throw error;
+    if (!data || data.success === false) throw new Error((data && data.message) || 'Gagal klaim');
+    Swal.fire({
+      title: 'Berhasil diklaim',
+      html: 'Bonus <b>Rp ' + Number(data.amount || 0).toLocaleString('id-ID') + '</b> masuk ke saldo.<br>(' + (data.count || 0) + ' transaksi)',
+      icon: 'success', background: '#1a0e2e', color: '#fff'
+    });
+    try { if (typeof refreshBalance === 'function') refreshBalance(); } catch (_) {}
+    try { if (typeof fetchProfile === 'function') { const pr = await fetchProfile(currentUser.id); if (pr && typeof updateBalanceDisplay === 'function') updateBalanceDisplay(pr.balance || 0); } } catch (_) {}
+    loadReferralBonusStatus();
+  } catch (e) {
+    Swal.fire({ title: 'Gagal', text: e.message || String(e), icon: 'error', background: '#1a0e2e', color: '#fff' });
+  }
+}
+window.claimReferralDepositBonus = claimReferralDepositBonus;
+window.loadReferralBonusStatus = loadReferralBonusStatus;
+window.getDeviceFingerprint = getDeviceFingerprint;
+
 
 window.loadSmmApiKeys = loadSmmApiKeys;
 window.generateSmmApiKey = generateSmmApiKey;
