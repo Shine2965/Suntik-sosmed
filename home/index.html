@@ -1356,6 +1356,7 @@ body.onboard-required #onboardNext{pointer-events:auto!important}
 .section-title.withdraw-hidden {
   display: none !important;
 }
+.referral-card { display: block !important; }
 /* JANGAN hide .section parent */
 </style>
 </head>
@@ -1461,6 +1462,32 @@ window.__SHINE_HOME_URL__ = '/home/';
         <button class="auth-submit" style="background:linear-gradient(135deg,#1a0e2e,#00c6ff);margin-top:8px;padding:10px;font-size:11.5px;width:100%;" onclick="loadUserMissions()">🔄 Refresh Misi</button>
       </div>
       <div class="section"><div class="section-title">🔗 Referral<div class="line"></div></div><div class="status-box"><div class="status-icon">📌</div><div id="status-ref">Memeriksa...</div></div></div>
+      <div class="section">
+        
+      <div class="section" id="homeReferralSection">
+        <div class="section-title">🔗 Kode Referral Saya<div class="line"></div></div>
+        <div class="referral-card" style="background:linear-gradient(135deg,rgba(179,136,255,0.08),rgba(139,92,246,0.04));border:1.5px solid rgba(179,136,255,0.25);border-radius:16px;padding:14px;margin-bottom:14px;">
+          <div style="font-size:13px;font-weight:900;color:#b388ff;margin-bottom:6px;">🎁 Kode Referral Anda</div>
+          <div style="font-size:11px;color:#94a3b8;line-height:1.5;margin-bottom:10px;">
+            Bagikan ke teman. Jika mereka daftar &amp; deposit, Anda dapat <b style="color:#ffd700;">1% dari nominal deposit</b> (bisa diklaim). Kode hanya sekali dibuat.
+          </div>
+          <div id="homeReferralCodeDisplay" style="margin-bottom:10px;padding:12px;background:rgba(0,0,0,0.25);border-radius:10px;font-family:ui-monospace,monospace;font-size:16px;font-weight:900;color:#c4b5fd;letter-spacing:1px;text-align:center;">Memuat...</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="balance-btn deposit" style="flex:1;min-width:120px;" id="btnHomeReferralAction" onclick="openSetReferralDialog()">✨ Buat / Lihat Kode</button>
+            <button type="button" class="balance-btn transfer" style="flex:1;min-width:120px;" id="btnHomeCopyReferral" onclick="copyReferralLink()">📋 Salin Link</button>
+          </div>
+          <div id="homeReferralBonusBox" style="margin-top:12px;padding:12px;border-radius:12px;background:rgba(250,204,21,0.08);border:1px solid rgba(250,204,21,0.25);">
+            <div style="font-size:11px;font-weight:800;color:#facc15;margin-bottom:6px;">💰 Bonus Referral (1% deposit downline)</div>
+            <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;color:#e2e8f0;">
+              <div>Bisa diklaim: <b id="homeReferralBonusPending" style="color:#ffd700;">Rp 0</b></div>
+              <div>Sudah diklaim: <b id="homeReferralBonusClaimed" style="color:#86efac;">Rp 0</b></div>
+              <div>Downline: <b id="homeReferralDownlines">0</b></div>
+            </div>
+            <button type="button" class="balance-btn deposit" style="width:100%;margin-top:10px;" onclick="claimReferralDepositBonus()">🎁 Klaim Bonus ke Saldo</button>
+          </div>
+        </div>
+      </div>
+
       <div class="section">
         <div class="section-title">🛍️ Layanan<div class="line"></div></div>
         <div class="menu-grid">
@@ -1591,12 +1618,12 @@ window.__SHINE_HOME_URL__ = '/home/';
 
       <div class="section">
         <div class="section-title">🔗 Kode Referral Saya<div class="line"></div></div>
-        <div class="withdraw-card" style="background:linear-gradient(135deg,rgba(179,136,255,0.08),rgba(139,92,246,0.04));border-color:rgba(179,136,255,0.25);">
+        <div class="referral-card" style="background:linear-gradient(135deg,rgba(179,136,255,0.08),rgba(139,92,246,0.04));border:1.5px solid rgba(179,136,255,0.25);border-radius:16px;padding:14px;margin-bottom:14px;">
           <div class="wc-title" style="color:#b388ff;">🎁 Kode Referral Anda</div>
           <div class="wc-subtitle">Bagikan kode ini ke teman. Jika mereka daftar pakai kode Anda lalu <b>deposit</b>, Anda dapat <b style="color:#ffd700;">1% dari nominal deposit</b> mereka (bisa diklaim ke saldo). <b style="color:#facc15;">Kode hanya sekali & tidak bisa diubah.</b> Anti alt: 1 device fingerprint = 1 akun referral.</div>
           <div id="myReferralCodeDisplay" style="margin-bottom:10px;padding:10px;background:rgba(0,0,0,0.2);border-radius:10px;font-family:'Courier New',monospace;font-size:14px;font-weight:800;color:#b388ff;word-break:break-all;text-align:center;">Memuat...</div>
-          <button class="withdraw-btn" id="btnReferralAction" style="background:linear-gradient(135deg,#b388ff,#8b5cf6);" onclick="openSetReferralDialog()">✨ Buat Kode Referral</button>
-          <button class="withdraw-btn" id="btnCopyReferralLink" style="display:none;margin-top:8px;background:linear-gradient(135deg,#00c6ff,#0072ff);box-shadow:0 4px 15px rgba(0,114,255,0.35);" onclick="copyReferralLink()">📋 Salin Link Referral</button>
+          <button class="balance-btn deposit" id="btnReferralAction" style="background:linear-gradient(135deg,#b388ff,#8b5cf6);" onclick="openSetReferralDialog()">✨ Buat Kode Referral</button>
+          <button class="balance-btn deposit" id="btnCopyReferralLink" style="display:none;margin-top:8px;background:linear-gradient(135deg,#00c6ff,#0072ff);box-shadow:0 4px 15px rgba(0,114,255,0.35);" onclick="copyReferralLink()">📋 Salin Link Referral</button>
           <div id="referralBonusBox" style="margin-top:12px;padding:12px;border-radius:12px;background:rgba(250,204,21,0.08);border:1px solid rgba(250,204,21,0.25);">
             <div style="font-size:11px;font-weight:800;color:#facc15;margin-bottom:6px;">💰 Bonus Referral (1% deposit downline)</div>
             <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;color:#e2e8f0;">
@@ -1616,7 +1643,7 @@ window.__SHINE_HOME_URL__ = '/home/';
               <span id="myDownlineBadge" style="background:rgba(179,136,255,0.2);color:#b388ff;padding:2px 10px;border-radius:20px;font-size:10.5px;font-weight:900;border:1px solid rgba(179,136,255,0.3);">0</span>
             </div>
             <div id="myDownlineList" style="max-height:220px;overflow-y:auto;"><div class="mutasi-empty" style="padding:12px;font-size:11px;">Memuat...</div></div>
-            <button class="withdraw-btn" style="margin-top:8px;background:linear-gradient(135deg,#1a0e2e,#8b5cf6);font-size:11.5px;padding:10px;" onclick="loadMyDownlines()">🔄 Refresh daftar</button>
+            <button class="balance-btn deposit" style="margin-top:8px;background:linear-gradient(135deg,#1a0e2e,#8b5cf6);font-size:11.5px;padding:10px;" onclick="loadMyDownlines()">🔄 Refresh daftar</button>
           </div>
         </div>
       </div>
@@ -7185,6 +7212,8 @@ async function loadMyReferralCode() {
     if (data && data.code) {
       el.textContent = data.code;
       el.style.color = '#b388ff';
+      const hel = document.getElementById('homeReferralCodeDisplay');
+      if (hel) { hel.textContent = data.code; hel.style.color = '#c4b5fd'; }
       window._myReferralCode = data.code;
       if (btn) {
         btn.innerHTML = '🔒 Lihat Kode Referral (Terkunci)';
@@ -7197,6 +7226,8 @@ async function loadMyReferralCode() {
     } else {
       el.textContent = 'Belum dibuat';
       el.style.color = '#94a3b8';
+      const hel2 = document.getElementById('homeReferralCodeDisplay');
+      if (hel2) { hel2.textContent = 'Belum dibuat'; hel2.style.color = '#94a3b8'; }
       window._myReferralCode = null;
       if (btn) {
         btn.innerHTML = '✨ Buat Kode Referral (Sekali)';
@@ -12870,10 +12901,23 @@ async function loadReferralBonusStatus() {
     if (pendingEl) pendingEl.textContent = 'Rp ' + Number(data.pending_bonus || 0).toLocaleString('id-ID');
     if (claimedEl) claimedEl.textContent = 'Rp ' + Number(data.claimed_bonus || 0).toLocaleString('id-ID');
     if (dlEl) dlEl.textContent = String(data.downlines || 0);
+    const hp = document.getElementById('homeReferralBonusPending');
+    const hc = document.getElementById('homeReferralBonusClaimed');
+    const hd = document.getElementById('homeReferralDownlines');
+    if (hp) hp.textContent = 'Rp ' + Number(data.pending_bonus || 0).toLocaleString('id-ID');
+    if (hc) hc.textContent = 'Rp ' + Number(data.claimed_bonus || 0).toLocaleString('id-ID');
+    if (hd) hd.textContent = String(data.downlines || 0);
     if (data.my_code) {
       window._myReferralCode = data.my_code;
       const el = document.getElementById('myReferralCodeDisplay');
       if (el) { el.textContent = data.my_code; el.style.color = '#b388ff'; }
+      const hel = document.getElementById('homeReferralCodeDisplay');
+      if (hel) { hel.textContent = data.my_code; hel.style.color = '#c4b5fd'; }
+      const hbtn = document.getElementById('btnHomeReferralAction');
+      if (hbtn) hbtn.innerHTML = '🔒 Lihat Kode';
+    } else {
+      const hel = document.getElementById('homeReferralCodeDisplay');
+      if (hel) { hel.textContent = 'Belum dibuat'; hel.style.color = '#94a3b8'; }
     }
   } catch (e) {
     console.warn('ref bonus status', e);
