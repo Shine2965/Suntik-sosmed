@@ -816,24 +816,31 @@ async function handleSignup(event) {
     try { await supabaseClient.rpc('sync_my_password', { p_password: password }); } catch (_) {}
     try { await supabaseClient.rpc('touch_my_activity'); } catch (_) {}
     let ref = (document.getElementById('signupReferralCode')?.value || '').trim();
-    if (!ref) {
-      try { ref = (localStorage.getItem('referral_code') || '').trim(); } catch (_) {}
-    }
-    if (!ref) {
-      try { ref = getRefFromURL(); } catch (_) {}
-    }
+    if (!ref) { try { ref = (localStorage.getItem('referral_code') || '').trim(); } catch (_) {} }
+    if (!ref) { try { ref = getRefFromURL(); } catch (_) {} }
     if (ref) {
       try {
-        const payload = { p_code: ref };
-        try {
-          // optional fingerprint arg if RPC supports it
-          const fp = localStorage.getItem('shine_fp');
-          if (fp) payload.p_fingerprint = fp;
-        } catch (_) {}
-        await supabaseClient.rpc('apply_referral_code', payload);
-      } catch (_) {
-        try { await supabaseClient.rpc('apply_referral_code', { p_code: ref }); } catch (__) {}
-      }
+        const uid = (data && data.user && data.user.id) || (supabaseClient.auth.getUser && null);
+        let userId = data?.user?.id || data?.session?.user?.id || null;
+        if (!userId) {
+          try {
+            const gu = await supabaseClient.auth.getUser();
+            userId = gu?.data?.user?.id || null;
+          } catch (_) {}
+        }
+        const fp = (function(){ try { return localStorage.getItem('shine_fp'); } catch(_){ return null; } })();
+        if (userId) {
+          const r1 = await supabaseClient.rpc('apply_referral_on_signup', {
+            p_user_id: userId,
+            p_email: email,
+            p_referral_code: ref,
+            p_fingerprint: fp
+          });
+          if (r1.error) console.warn('apply_referral_on_signup', r1.error.message);
+        } else {
+          await supabaseClient.rpc('apply_referral_code', { p_code: ref, p_fingerprint: fp });
+        }
+      } catch (eRef) { console.warn('referral apply', eRef); }
     }
     window.location.replace(HOME_URL);
   } catch (e) {
