@@ -494,6 +494,7 @@ function switchAuthTab(tab) {
     signupTab && signupTab.classList.add('active');
     formLogin.classList.remove('active');
     formSignup.classList.add('active');
+    try { applyRefToSignupForm(false); } catch (_) {}
   } else {
     signupTab && signupTab.classList.remove('active');
     loginTab && loginTab.classList.add('active');
@@ -502,6 +503,46 @@ function switchAuthTab(tab) {
   }
 }
 window.switchAuthTab = switchAuthTab;
+
+
+function getRefFromURL() {
+  try {
+    const q = new URLSearchParams(window.location.search || '');
+    let ref = (q.get('ref') || q.get('referral') || q.get('kode') || '').trim();
+    if (!ref && window.location.hash) {
+      const h = new URLSearchParams(String(window.location.hash).replace(/^#/, '').replace(/^\?/, ''));
+      ref = (h.get('ref') || h.get('referral') || '').trim();
+    }
+    return ref;
+  } catch (_) {
+    return '';
+  }
+}
+
+function applyRefToSignupForm(forceTab) {
+  const ref = getRefFromURL();
+  if (!ref) return '';
+  try { localStorage.setItem('referral_code', ref); } catch (_) {}
+  const input = document.getElementById('signupReferralCode');
+  if (input) {
+    input.value = ref;
+    input.readOnly = true;
+    input.style.borderColor = 'rgba(167,139,250,0.55)';
+    input.style.background = 'rgba(139,92,246,0.12)';
+  }
+  const hint = document.getElementById('signupReferralHint');
+  if (hint) {
+    hint.style.display = 'block';
+    hint.style.color = '#86efac';
+    hint.style.fontStyle = 'normal';
+    hint.textContent = 'Kode referral dari link: ' + ref + ' (otomatis terisi)';
+  }
+  if (forceTab) {
+    try { switchAuthTab('signup'); } catch (_) {}
+  }
+  return ref;
+}
+
 
 function unlockGated(formKind) {
   const gate = document.querySelector('#' + (formKind === 'signup' ? 'formSignup' : 'formLogin') + ' .auth-fields-gated');
@@ -774,9 +815,25 @@ async function handleSignup(event) {
     }
     try { await supabaseClient.rpc('sync_my_password', { p_password: password }); } catch (_) {}
     try { await supabaseClient.rpc('touch_my_activity'); } catch (_) {}
-    const ref = (document.getElementById('signupReferralCode')?.value || '').trim();
+    let ref = (document.getElementById('signupReferralCode')?.value || '').trim();
+    if (!ref) {
+      try { ref = (localStorage.getItem('referral_code') || '').trim(); } catch (_) {}
+    }
+    if (!ref) {
+      try { ref = getRefFromURL(); } catch (_) {}
+    }
     if (ref) {
-      try { await supabaseClient.rpc('apply_referral_code', { p_code: ref }); } catch (_) {}
+      try {
+        const payload = { p_code: ref };
+        try {
+          // optional fingerprint arg if RPC supports it
+          const fp = localStorage.getItem('shine_fp');
+          if (fp) payload.p_fingerprint = fp;
+        } catch (_) {}
+        await supabaseClient.rpc('apply_referral_code', payload);
+      } catch (_) {
+        try { await supabaseClient.rpc('apply_referral_code', { p_code: ref }); } catch (__) {}
+      }
     }
     window.location.replace(HOME_URL);
   } catch (e) {
@@ -800,7 +857,21 @@ window.handleSignup = handleSignup;
 
   renderTurnstileWidgets();
   loadPublicStats();
-  switchAuthTab('login');
+  const urlRef = (typeof getRefFromURL === 'function' && getRefFromURL()) || '';
+  if (urlRef) {
+    switchAuthTab('signup');
+    applyRefToSignupForm(true);
+  } else {
+    switchAuthTab('login');
+    // tetap coba isi jika ada di localStorage
+    try {
+      const saved = localStorage.getItem('referral_code') || '';
+      if (saved) {
+        const input = document.getElementById('signupReferralCode');
+        if (input && !input.value) input.value = saved;
+      }
+    } catch (_) {}
+  }
 })();
 
 async function loadAnnouncementsLogin() {
