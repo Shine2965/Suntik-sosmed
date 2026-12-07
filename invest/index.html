@@ -287,6 +287,24 @@ body.is-owner .admin-only{display:block}
     <div class="row" style="margin-top:10px">
       <button class="btn btn-ghost" style="flex:1" id="btnTogglePrimary" onclick="guard(this, togglePrimaryOpen)">Buka / tutup primary</button>
     </div>
+    <div style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,.08)">
+      <div style="font-size:12px;font-weight:800;color:#c4b5fd;margin-bottom:8px">🎁 Beri Lembar ke User (by Gmail)</div>
+      <div class="field-label">Gmail user terdaftar</div>
+      <input type="email" id="aGiveEmail" placeholder="user@gmail.com" autocomplete="off" style="width:100%;margin-bottom:8px">
+      <div class="row">
+        <div class="col">
+          <div class="field-label">Jumlah lembar</div>
+          <input type="number" id="aGiveShares" min="1" step="1" placeholder="contoh: 100">
+        </div>
+        <div class="col">
+          <div class="field-label">Catatan (opsional)</div>
+          <input type="text" id="aGiveNote" placeholder="Bonus / hadiah">
+        </div>
+      </div>
+      <button class="btn btn-primary" style="width:100%;margin-top:10px" onclick="guard(this, adminGiveShares)">🎁 Kirim Lembar</button>
+      <div class="hint" style="margin-top:8px">Gratis (tidak debit saldo user). Mengurangi sisa lembar primary &amp; tetap kena batas kepemilikan maks (default 50%). User harus sudah terdaftar di Shine Shop.</div>
+      <div class="preview" id="aGiveResult" style="display:none;margin-top:8px"></div>
+    </div>
     <div class="preview" id="autoProfitBox">Memuat bagi hasil otomatis…</div>
     <div class="hint">Bagi hasil berjalan <b>otomatis setiap hari pukul 00:30 WIB</b> untuk keuntungan toko hari sebelumnya: <span id="hPctInv">30</span>% dibagi ke pemegang lembar sesuai proporsi. Tidak perlu input manual.</div>
   </div>
@@ -1485,6 +1503,54 @@ init().catch(e => {
   console.error(e);
   $('pHint').textContent = 'Gagal memuat: ' + (e.message || e);
 });
+
+async function adminGiveShares() {
+  if (!isOwner) {
+    toast('Hanya owner/admin', 'err');
+    return;
+  }
+  const email = String(($('aGiveEmail') && $('aGiveEmail').value) || '').trim().toLowerCase();
+  const shares = Math.floor(Number(($('aGiveShares') && $('aGiveShares').value) || 0));
+  const note = String(($('aGiveNote') && $('aGiveNote').value) || '').trim();
+  const box = $('aGiveResult');
+  if (!email || !email.includes('@')) {
+    toast('Isi Gmail user', 'err');
+    return;
+  }
+  if (!shares || shares < 1) {
+    toast('Jumlah lembar minimal 1', 'err');
+    return;
+  }
+  try {
+    const { data, error } = await sb.rpc('invest_admin_give_shares', {
+      p_email: email,
+      p_shares: shares,
+      p_note: note || null
+    });
+    if (error) throw error;
+    const res = data || {};
+    if (res.success === false) throw new Error(res.message || 'Gagal');
+    if (box) {
+      box.style.display = 'block';
+      box.innerHTML = '✅ <b>' + shares + '</b> lembar dikirim ke <b>' + (res.email || email) +
+        '</b><br>Total lembar user: <b>' + (res.shares_after || '—') +
+        '</b> (' + (res.ownership_pct != null ? res.ownership_pct + '%' : '—') + ')' +
+        '<br>Sisa primary: <b>' + (res.available != null ? res.available : '—') + '</b>';
+    }
+    toast('Lembar berhasil dikirim', 'ok');
+    try { if (typeof loadPublic === 'function') loadPublic(); } catch (_) {}
+    try { if (typeof loadPortfolio === 'function') loadPortfolio(); } catch (_) {}
+    try { if (typeof loadOwnerForm === 'function') loadOwnerForm(false); } catch (_) {}
+  } catch (e) {
+    if (box) {
+      box.style.display = 'block';
+      box.innerHTML = '❌ ' + (e.message || e);
+    }
+    toast(e.message || String(e), 'err');
+  }
+}
+window.adminGiveShares = adminGiveShares;
+
 </script>
 </body>
 </html>
