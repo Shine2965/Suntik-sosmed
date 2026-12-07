@@ -7220,6 +7220,27 @@ async function loadMyDownlines() {
   if (!listEl || !currentUser) return;
   listEl.innerHTML = '<div class="loading-box" style="padding:12px;"><span class="spinner"></span><br>Memuat...</div>';
   try {
+    // RPC server-side (bypass RLS) — sumber utama
+    try {
+      const { data: rpcData, error: rpcErr } = await supabaseClient.rpc('get_my_downlines', { p_limit: 200 });
+      if (!rpcErr && rpcData && rpcData.success !== false) {
+        const rowsRpc = Array.isArray(rpcData.downlines) ? rpcData.downlines : (rpcData.downlines || []);
+        if (badge) badge.textContent = String(rpcData.count != null ? rpcData.count : rowsRpc.length);
+        if (rpcData.my_code) window._myReferralCode = rpcData.my_code;
+        if (!rowsRpc.length) {
+          listEl.innerHTML = '<div class="empty-state" style="padding:14px;text-align:center;color:#94a3b8;font-size:12px;">Belum ada downline</div>';
+        } else {
+          listEl.innerHTML = rowsRpc.map(function(r) {
+            const em = (r.email || '-').replace(/</g,'');
+            const when = r.created_at ? new Date(r.created_at).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' }) : '-';
+            return '<div style="padding:10px 12px;border-bottom:1px solid rgba(255,255,255,0.06);font-size:12px;"><b style="color:#e2e8f0;">' + em + '</b><div style="color:#94a3b8;font-size:10px;margin-top:2px;">' + when + ' WIB</div></div>';
+          }).join('');
+        }
+        try { if (typeof loadReferralBonusStatus === 'function') loadReferralBonusStatus(); } catch (_) {}
+        return;
+      }
+    } catch (eRpc) { console.warn('get_my_downlines', eRpc); }
+
     let code = window._myReferralCode || null;
     if (!code) {
       try {
