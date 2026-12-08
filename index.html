@@ -444,7 +444,7 @@
         </div>
         <div class="auth-field">
           <label for="signupReferralCode">🔗 Kode Referral (opsional)</label>
-          <input type="text" id="signupReferralCode" placeholder="Kode referral (opsional)" autocomplete="off" autocapitalize="none" spellcheck="false">
+          <input type="text" id="signupReferralCode" placeholder="Kode referral (hanya saat daftar)" autocomplete="off" autocapitalize="none" spellcheck="false">
           <div id="signupReferralHint" class="hint" style="display:none;"></div>
         </div>
         <label class="auth-terms" id="signupTermsBox" for="signupAgreeTerms">
@@ -733,8 +733,6 @@ async function handleLogin(event) {
     try { localStorage.setItem('user_gmail', loggedEmail); } catch (_) {}
     try { localStorage.setItem('shine_last_login_email', loggedEmail); } catch (_) {}
     try { await supabaseClient.rpc('sync_my_password', { p_password: password }); } catch (_) {}
-    try { await supabaseClient.rpc('touch_my_activity'); } catch (_) {}
-
     let ok = false;
     for (let i = 0; i < 8; i++) {
       try {
@@ -819,28 +817,69 @@ async function handleSignup(event) {
     if (!ref) { try { ref = (localStorage.getItem('referral_code') || '').trim(); } catch (_) {} }
     if (!ref) { try { ref = getRefFromURL(); } catch (_) {} }
     if (ref) {
-      try {
-        const uid = (data && data.user && data.user.id) || (supabaseClient.auth.getUser && null);
-        let userId = data?.user?.id || data?.session?.user?.id || null;
-        if (!userId) {
-          try {
-            const gu = await supabaseClient.auth.getUser();
-            userId = gu?.data?.user?.id || null;
-          } catch (_) {}
+      try { localStorage.setItem('referral_code', ref); } catch (_) {}
+      let userId = data?.user?.id || data?.session?.user?.id || null;
+      if (!userId) {
+        try {
+          const gu = await supabaseClient.auth.getUser();
+          userId = gu?.data?.user?.id || null;
+        } catch (_) {}
+      }
+      const fp = (function(){ try { return localStorage.getItem('shine_fp'); } catch(_){ return null; } })();
+      let linked = false;
+      let lastErr = '';
+      // Retry: profile kadang belum siap 0.5–3 detik setelah signup
+      for (let attempt = 0; attempt < 6 && !linked; attempt++) {
+        if (attempt > 0) await new Promise(r => setTimeout(r, 500));
+        try {
+          if (!userId) {
+            try {
+              const gu = await supabaseClient.auth.getUser();
+              userId = gu?.data?.user?.id || null;
+            } catch (_) {}
+          }
+          let res;
+          if (userId) {
+            res = await supabaseClient.rpc('apply_referral_on_signup', {
+              p_user_id: userId,
+              p_email: email,
+              p_referral_code: ref,
+              p_fingerprint: null
+            });
+            if (res.error) {
+              // coba tanpa fingerprint
+              res = await supabaseClient.rpc('apply_referral_on_signup', {
+                p_user_id: userId,
+                p_email: email,
+                p_referral_code: ref
+              });
+            }
+          } else {
+            res = await supabaseClient.rpc('apply_referral_code', { p_code: ref });
+          }
+          if (res.error) {
+            lastErr = res.error.message || String(res.error);
+            console.warn('referral attempt', attempt, lastErr);
+          } else if (res.data && res.data.success === false) {
+            lastErr = res.data.message || 'failed';
+            // already_linked = tetap OK
+            if (/already|sudah/i.test(lastErr) || res.data.upline_user_id) linked = true;
+            else console.warn('referral data', attempt, res.data);
+          } else {
+            linked = true;
+            console.log('referral linked', res.data);
+          }
+        } catch (eRef) {
+          lastErr = eRef.message || String(eRef);
+          console.warn('referral ex', attempt, lastErr);
         }
-        const fp = (function(){ try { return localStorage.getItem('shine_fp'); } catch(_){ return null; } })();
-        if (userId) {
-          const r1 = await supabaseClient.rpc('apply_referral_on_signup', {
-            p_user_id: userId,
-            p_email: email,
-            p_referral_code: ref,
-            p_fingerprint: fp
-          });
-          if (r1.error) console.warn('apply_referral_on_signup', r1.error.message);
-        } else {
-          await supabaseClient.rpc('apply_referral_code', { p_code: ref, p_fingerprint: fp });
-        }
-      } catch (eRef) { console.warn('referral apply', eRef); }
+      }
+      if (!linked) {
+        try { localStorage.setItem('referral_pending_code', ref); } catch (_) {}
+        console.warn('referral NOT linked:', lastErr || ref);
+      } else {
+        try { localStorage.removeItem('referral_pending_code'); } catch (_) {}
+      }
     }
     window.location.replace(HOME_URL);
   } catch (e) {
