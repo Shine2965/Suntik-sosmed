@@ -1618,7 +1618,7 @@ window.__SHINE_HOME_URL__ = '/home/';
         <div class="section-title">🔗 Kode Referral Saya<div class="line"></div></div>
         <div class="referral-card" style="background:linear-gradient(135deg,rgba(179,136,255,0.08),rgba(139,92,246,0.04));border:1.5px solid rgba(179,136,255,0.25);border-radius:16px;padding:14px;margin-bottom:14px;">
           <div class="wc-title" style="color:#b388ff;">🎁 Kode Referral Anda</div>
-          <div class="wc-subtitle">Bagikan kode ini ke teman. Jika mereka daftar pakai kode Anda lalu <b>deposit</b>, Anda dapat <b style="color:#ffd700;">1% dari nominal deposit</b> mereka (bisa diklaim ke saldo). <b style="color:#facc15;">Kode hanya sekali & tidak bisa diubah.</b> Anti alt: 1 device fingerprint = 1 akun referral.</div>
+          <div class="wc-subtitle">Bagikan kode ini ke teman. Hanya berlaku saat <b>daftar akun baru</b>. Jika mereka daftar pakai kode Anda lalu <b>deposit</b>, Anda dapat <b style="color:#ffd700;">1% dari nominal deposit</b> mereka (bisa diklaim ke saldo). <b style="color:#facc15;">Kode hanya sekali & tidak bisa diubah.</b></div>
           <div id="myReferralCodeDisplay" style="margin-bottom:10px;padding:10px;background:rgba(0,0,0,0.2);border-radius:10px;font-family:'Courier New',monospace;font-size:14px;font-weight:800;color:#b388ff;word-break:break-all;text-align:center;">Memuat...</div>
           <button class="balance-btn deposit" id="btnReferralAction" style="background:linear-gradient(135deg,#b388ff,#8b5cf6);" onclick="openSetReferralDialog()">✨ Buat Kode Referral</button>
           <button class="balance-btn deposit" id="btnCopyReferralLink" style="display:none;margin-top:8px;background:linear-gradient(135deg,#00c6ff,#0072ff);box-shadow:0 4px 15px rgba(0,114,255,0.35);" onclick="copyReferralLink()">📋 Salin Link Referral</button>
@@ -2372,78 +2372,7 @@ if (urlRef) {
 const storedRef = getStoredReferral();
 
 /* ===== Referral 1% + Device Fingerprint ===== */
-function getDeviceFingerprint() {
-  try {
-    const raw = [
-      navigator.userAgent || '',
-      navigator.language || '',
-      screen.width + 'x' + screen.height + 'x' + (screen.colorDepth || ''),
-      Intl.DateTimeFormat().resolvedOptions().timeZone || '',
-      navigator.hardwareConcurrency || '',
-      navigator.platform || '',
-      (navigator.maxTouchPoints || 0)
-    ].join('|');
-    // djb2 hash
-    let h = 5381;
-    for (let i = 0; i < raw.length; i++) h = ((h << 5) + h) + raw.charCodeAt(i);
-    const hex = (h >>> 0).toString(16);
-    let stored = '';
-    try { stored = localStorage.getItem('shine_fp') || ''; } catch (_) {}
-    if (!stored) {
-      stored = 'fp_' + hex + '_' + Math.random().toString(36).slice(2, 10);
-      try { localStorage.setItem('shine_fp', stored); } catch (_) {}
-    }
-    return stored;
-  } catch (_) {
-    return 'fp_unknown';
-  }
-}
-
-async function registerMyDeviceFingerprint() {
-  if (!supabaseClient || !currentUser) return;
-  try {
-    const fp = getDeviceFingerprint();
-    await supabaseClient.rpc('register_device_fingerprint', {
-      p_fingerprint: fp,
-      p_user_agent: navigator.userAgent || ''
-    });
-  } catch (e) { console.warn('fp register', e); }
-}
-
-async function loadReferralBonusStatus() {
-  const pendingEl = document.getElementById('referralBonusPending');
-  const claimedEl = document.getElementById('referralBonusClaimed');
-  const dlEl = document.getElementById('referralDownlines');
-  try {
-    if (!supabaseClient || !currentUser) return;
-    const { data, error } = await supabaseClient.rpc('get_my_referral_bonus_status');
-    if (error) { console.warn('ref bonus rpc', error.message || error); return; }
-    if (!data || data.success === false) return;
-    if (pendingEl) pendingEl.textContent = 'Rp ' + Number(data.pending_bonus || 0).toLocaleString('id-ID');
-    if (claimedEl) claimedEl.textContent = 'Rp ' + Number(data.claimed_bonus || 0).toLocaleString('id-ID');
-    if (dlEl) dlEl.textContent = String(data.downlines || 0);
-    const hp = document.getElementById('homeReferralBonusPending');
-    const hc = document.getElementById('homeReferralBonusClaimed');
-    const hd = document.getElementById('homeReferralDownlines');
-    if (hp) hp.textContent = 'Rp ' + Number(data.pending_bonus || 0).toLocaleString('id-ID');
-    if (hc) hc.textContent = 'Rp ' + Number(data.claimed_bonus || 0).toLocaleString('id-ID');
-    if (hd) hd.textContent = String(data.downlines || 0);
-    if (data.my_code) {
-      window._myReferralCode = data.my_code;
-      const el = document.getElementById('myReferralCodeDisplay');
-      if (el) { el.textContent = data.my_code; el.style.color = '#b388ff'; }
-      const hel = document.getElementById('homeReferralCodeDisplay');
-      if (hel) { hel.textContent = data.my_code; hel.style.color = '#c4b5fd'; }
-      const hbtn = document.getElementById('btnHomeReferralAction');
-      if (hbtn) hbtn.innerHTML = '🔒 Lihat Kode';
-    } else {
-      const hel = document.getElementById('homeReferralCodeDisplay');
-      if (hel) { hel.textContent = 'Belum dibuat'; hel.style.color = '#94a3b8'; }
-    }
-  } catch (e) {
-    console.warn('ref bonus status', e);
-  }
-}
+function getDeviceFingerprint(){ return ''; }
 
 async function claimReferralDepositBonus() {
   if (!currentUser) return;
@@ -5707,10 +5636,27 @@ function startSyahpayDepositPoll(invoiceId, depositId, creditAmount, expiresAt, 
         } catch (_) {}
         const totalCredit = Number(creditAmount || 0) + cashback;
         try {
+          // Bonus 1% ke upline downline (jika deposit ini punya referred_by)
+          let accrued = false;
           if (depositId) {
-            await supabaseClient.rpc('accrue_referral_deposit_bonus', { p_deposit_id: depositId });
-            try { loadReferralBonusStatus(); } catch (_) {}
+            try {
+              const r1 = await supabaseClient.rpc('accrue_referral_deposit_bonus', { p_deposit_id: String(depositId) });
+              if (!r1.error && r1.data && r1.data.success !== false && Number(r1.data.bonus || 0) > 0) accrued = true;
+              if (r1.error) console.warn('accrue by id', r1.error.message);
+              else console.log('accrue by id', r1.data);
+            } catch (e1) { console.warn('accrue by id', e1); }
           }
+          if (!accrued && currentUser && (creditAmount || totalCredit)) {
+            try {
+              const r2 = await supabaseClient.rpc('accrue_referral_bonus_for_user', {
+                p_downline_id: currentUser.id,
+                p_amount: Number(creditAmount || totalCredit || 0),
+                p_deposit_key: depositId ? String(depositId) : ('manual:' + Date.now())
+              });
+              console.log('accrue by user', r2.data || r2.error);
+            } catch (e2) { console.warn('accrue by user', e2); }
+          }
+          try { if (typeof loadReferralBonusStatus === 'function') loadReferralBonusStatus(); } catch (_) {}
         } catch (e) { console.warn('accrue ref bonus', e); }
 
         // Langganan via QRIS: setelah deposit masuk, potong saldo untuk aktifkan plan
@@ -7597,6 +7543,32 @@ async function loadAllReferralCodes(force = false) {
   if (!listEl || !isAdminOrOwner) return;
   listEl.innerHTML = '<div class="loading-box"><span class="spinner"></span><br>Memuat data referral...</div>';
   try {
+    // 1) RPC admin (bypass RLS + match by code & user_id)
+    try {
+      const { data: rpc, error: rpcErr } = await supabaseClient.rpc('admin_list_referrals');
+      if (!rpcErr && rpc && rpc.success !== false && Array.isArray(rpc.data)) {
+        allReferralAdminCache = (rpc.data || []).map(r => ({
+          code: r.code,
+          owner_user_id: r.owner_user_id,
+          owner_email: r.owner_email || r.email || '-',
+          owner_role: r.owner_role || '-',
+          owner_balance: parseFloat(r.owner_balance || 0),
+          created_at: r.created_at,
+          downlines: Array.isArray(r.downlines) ? r.downlines : [],
+          downline_count: r.downline_count != null ? r.downline_count : (Array.isArray(r.downlines) ? r.downlines.length : 0)
+        }));
+        const badge = document.getElementById('referralAdminBadge');
+        if (badge) {
+          badge.textContent = allReferralAdminCache.length;
+          badge.style.background = 'rgba(179,136,255,0.25)';
+          badge.style.color = '#b388ff';
+        }
+        renderReferralAdminList(allReferralAdminCache);
+        return;
+      }
+    } catch (eRpc) { console.warn('admin_list_referrals', eRpc); }
+
+    // 2) Fallback client: match referred_by_user_id ATAU referred_by_code
     const { data: codes, error: codesErr } = await supabaseClient
       .from('referral_codes')
       .select('*')
@@ -7606,28 +7578,29 @@ async function loadAllReferralCodes(force = false) {
 
     const { data: profiles, error: profErr } = await supabaseClient
       .from('profiles')
-      .select('id, email, role, referred_by_code, referred_by_user_id, balance')
-      .limit(5000);
+      .select('id, email, role, referred_by_code, used_referral_code, referred_by_user_id, balance, created_at')
+      .limit(8000);
     if (profErr) throw profErr;
 
     const profMap = {};
     (profiles || []).forEach(p => { profMap[p.id] = p; });
 
-    const downlineMap = {};
-    (profiles || []).forEach(p => {
-      if (p.referred_by_user_id) {
-        if (!downlineMap[p.referred_by_user_id]) downlineMap[p.referred_by_user_id] = [];
-        downlineMap[p.referred_by_user_id].push(p);
-      }
-    });
+    const codeLower = (c) => String(c || '').trim().toLowerCase();
 
     allReferralAdminCache = (codes || []).map(c => {
       const owner = profMap[c.user_id];
-      const downlines = downlineMap[c.user_id] || [];
+      const code = c.code;
+      const downlines = (profiles || []).filter(p => {
+        if (!p || p.id === c.user_id) return false;
+        if (p.referred_by_user_id && p.referred_by_user_id === c.user_id) return true;
+        if (codeLower(p.referred_by_code) === codeLower(code)) return true;
+        if (codeLower(p.used_referral_code) === codeLower(code)) return true;
+        return false;
+      });
       return {
         code: c.code,
         owner_user_id: c.user_id,
-        owner_email: c.email,
+        owner_email: c.email || owner?.email || '-',
         owner_role: owner?.role || '-',
         owner_balance: parseFloat(owner?.balance || 0),
         created_at: c.created_at,
