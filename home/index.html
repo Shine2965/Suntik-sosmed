@@ -2371,8 +2371,48 @@ if (urlRef) {
 }
 const storedRef = getStoredReferral();
 
-/* ===== Referral 1% + Device Fingerprint ===== */
+/* ===== Referral helpers (fingerprint disabled) ===== */
 function getDeviceFingerprint(){ return ''; }
+async function registerMyDeviceFingerprint(){ return { success: true, disabled: true }; }
+
+async function loadReferralBonusStatus() {
+  try {
+    if (!supabaseClient || !currentUser) return;
+    const { data, error } = await supabaseClient.rpc('get_my_referral_bonus_status');
+    if (error) { console.warn('ref bonus rpc', error.message || error); return; }
+    if (!data || data.success === false) return;
+    const pendingEl = document.getElementById('referralBonusPending');
+    const claimedEl = document.getElementById('referralBonusClaimed');
+    const dlEl = document.getElementById('referralDownlines');
+    const fmt = (n) => 'Rp ' + Number(n || 0).toLocaleString('id-ID');
+    if (pendingEl) pendingEl.textContent = fmt(data.pending_bonus);
+    if (claimedEl) claimedEl.textContent = fmt(data.claimed_bonus);
+    if (dlEl) dlEl.textContent = String(data.downlines || 0);
+    const hp = document.getElementById('homeReferralBonusPending');
+    const hc = document.getElementById('homeReferralBonusClaimed');
+    const hd = document.getElementById('homeReferralDownlines');
+    if (hp) hp.textContent = fmt(data.pending_bonus);
+    if (hc) hc.textContent = fmt(data.claimed_bonus);
+    if (hd) hd.textContent = String(data.downlines || 0);
+    if (data.my_code) {
+      window._myReferralCode = data.my_code;
+      const el = document.getElementById('myReferralCodeDisplay');
+      if (el) { el.textContent = data.my_code; el.style.color = '#b388ff'; }
+      const hel = document.getElementById('homeReferralCodeDisplay');
+      if (hel) { hel.textContent = data.my_code; hel.style.color = '#c4b5fd'; }
+      const hbtn = document.getElementById('btnHomeReferralAction');
+      if (hbtn) hbtn.innerHTML = '🔒 Lihat Kode';
+    } else {
+      const hel = document.getElementById('homeReferralCodeDisplay');
+      if (hel && (!hel.textContent || hel.textContent === 'Memuat...')) {
+        hel.textContent = 'Belum dibuat';
+        hel.style.color = '#94a3b8';
+      }
+    }
+  } catch (e) {
+    console.warn('ref bonus status', e);
+  }
+}
 
 async function claimReferralDepositBonus() {
   if (!currentUser) return;
@@ -2387,8 +2427,13 @@ async function claimReferralDepositBonus() {
       icon: 'success', background: '#1a0e2e', color: '#fff'
     });
     try { if (typeof refreshBalance === 'function') refreshBalance(); } catch (_) {}
-    try { if (typeof fetchProfile === 'function') { const pr = await fetchProfile(currentUser.id); if (pr && typeof updateBalanceDisplay === 'function') updateBalanceDisplay(pr.balance || 0); } } catch (_) {}
-    loadReferralBonusStatus();
+    try {
+      if (typeof fetchProfile === 'function') {
+        const pr = await fetchProfile(currentUser.id);
+        if (pr && typeof updateBalanceDisplay === 'function') updateBalanceDisplay(pr.balance || 0);
+      }
+    } catch (_) {}
+    try { loadReferralBonusStatus(); } catch (_) {}
   } catch (e) {
     Swal.fire({ title: 'Gagal', text: e.message || String(e), icon: 'error', background: '#1a0e2e', color: '#fff' });
   }
